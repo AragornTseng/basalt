@@ -152,7 +152,7 @@ describe('SPA media CDN streaming and everyday browsing UX compatibility', () =>
   it('allows modern developer CLI commands without warnings', () => {
     for (const cmd of [
       'bun install --frozen-lockfile',
-      'gh release view v1.9.7',
+      'gh release view v1.9.8',
       'wrangler deploy --env production',
       'winget install Microsoft.VisualStudioCode'
     ]) {
@@ -160,5 +160,52 @@ describe('SPA media CDN streaming and everyday browsing UX compatibility', () =>
       expect(res.suspicious).toBe(false);
       expect(res.shouldBlock).toBe(false);
     }
+  });
+
+  it('distinguishes account-recovery email/username lookup inputs on /reset_password from actual password inputs', () => {
+    expect(
+      isSensitiveFieldMetadata({
+        type: 'text',
+        autocomplete: 'username',
+        name: 'reset_password_lookup',
+        id: 'reset_password_account',
+        placeholder: '電子郵件、電話或用戶名稱',
+        ariaLabel: '電子郵件、電話或用戶名稱'
+      })
+    ).toBe(false);
+
+    expect(
+      isSensitiveFieldMetadata({
+        type: 'email',
+        autocomplete: 'email',
+        name: 'reset_password_email',
+        id: 'forgot_password_email',
+        placeholder: 'Email, phone, or username',
+        ariaLabel: 'Email'
+      })
+    ).toBe(false);
+
+    // Actual new-password entry fields must still be treated as sensitive secrets
+    expect(
+      isSensitiveFieldMetadata({
+        type: 'password',
+        autocomplete: 'new-password',
+        name: 'reset_password_new',
+        id: 'new_password_input',
+        placeholder: '輸入新密碼',
+        ariaLabel: '輸入新密碼'
+      })
+    ).toBe(true);
+
+    expect(
+      isSensitiveFieldMetadata({
+        type: 'text',
+        autocomplete: '',
+        name: 'reset_password_field',
+        id: 'new_pwd',
+        placeholder: '請輸入新密碼',
+        ariaLabel: 'New password'
+      })
+    ).toBe(true);
   });
 });

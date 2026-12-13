@@ -51,6 +51,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   const nativeSignatureMap = new WeakMap<Function, string>();
   const realmFnProto = (() => {}).constructor.prototype as Function;
   const origFnToString = realmFnProto.toString;
+  let sharedCloakedToString: ((this: Function) => string) | null = null;
   try {
     const cloakedToString = function (this: Function): string {
       if (typeof this === 'function') {
@@ -59,6 +60,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       }
       return origFnToString.call(this);
     };
+    sharedCloakedToString = cloakedToString;
     nativeSignatureMap.set(cloakedToString, 'function toString() { [native code] }');
     Object.defineProperty(realmFnProto, 'toString', {
       configurable: true,
@@ -677,6 +679,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
     const sriOrigins = new Set<string>();
     let sameSiteExternalScripts = 0;
+    let totalExternalScripts = 0;
     const corsExternalDomains = new Map<string, number>();
 
     try {
@@ -693,6 +696,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
           continue;
         }
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+        totalExternalScripts++;
         const integrity = (s.getAttribute('integrity') || '').trim();
         if (integrity && SRI_HASH_PREFIX_REGEX.test(integrity)) {
           sriOrigins.add(parsed.origin);
@@ -724,11 +728,20 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       // Ignore DOM inspection errors
     }
 
+    // Recognize the page's dominant CORS application bundle CDN (e.g. an SPA loading 20+ CORS scripts from its
+    // static asset domain alongside 1-2 embedded verification/payment widget scripts) without hardcoding any domain.
     let solePrimaryBundleDomain = '';
-    if (sameSiteExternalScripts === 0 && corsExternalDomains.size === 1) {
-      const firstEntry = corsExternalDomains.entries().next().value as [string, number] | undefined;
-      if (firstEntry && firstEntry[1] >= 3) {
-        solePrimaryBundleDomain = firstEntry[0];
+    if (sameSiteExternalScripts === 0 && totalExternalScripts > 0 && corsExternalDomains.size > 0) {
+      let topDom = '';
+      let topCount = 0;
+      for (const [dom, count] of corsExternalDomains.entries()) {
+        if (count > topCount) {
+          topDom = dom;
+          topCount = count;
+        }
+      }
+      if (topCount >= 3 && topCount / totalExternalScripts >= 0.65) {
+        solePrimaryBundleDomain = topDom;
       }
     }
 
@@ -1268,6 +1281,14 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
                         onStorageKeyRead(prop);
                       }
                       const v = Reflect.get(target, prop, target);
+                      if (
+                        typeof v === 'function' &&
+                        typeof prop === 'string' &&
+                        prop in Storage.prototype &&
+                        v === (Storage.prototype as unknown as Record<string, unknown>)[prop]
+                      ) {
+                        return v;
+                      }
                       return typeof v === 'function' ? v.bind(target) : v;
                     },
                     set(target, prop, value) {
@@ -2037,6 +2058,135 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
   }
 
+  function hasExplicitTinyOrHiddenIframeStyle(htmlEl: HTMLIFrameElement): boolean {
+    if (htmlEl.hidden) return true;
+    const inlineDisplay = (htmlEl.style?.display || '').trim().toLowerCase();
+    const inlineVis = (htmlEl.style?.visibility || '').trim().toLowerCase();
+    if (inlineDisplay === 'none' || inlineVis === 'hidden') return true;
+
+    const isExplicitlyTiny = (raw: string, minPx: number): boolean => {
+      const t = (raw || '').trim().toLowerCase();
+      if (!t || t === 'auto' || t === '100%' || t.endsWith('%') || t.endsWith('vw') || t.endsWith('vh')) return false;
+      const n = parseFloat(t);
+      return Number.isFinite(n) && n < minPx;
+    };
+
+    if (
+      isExplicitlyTiny(htmlEl.getAttribute('width') || '', 180) ||
+      isExplicitlyTiny(htmlEl.style?.width || '', 180) ||
+      isExplicitlyTiny(htmlEl.getAttribute('height') || '', 50) ||
+      isExplicitlyTiny(htmlEl.style?.height || '', 50)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isInteractiveSizedWidgetIframe(el: Element, allowUnconnectedPendingLayout = false): boolean {
+    if (!el || (el.tagName || '').toUpperCase() !== 'IFRAME') return false;
+    const htmlEl = el as HTMLIFrameElement;
+    if (hasExplicitTinyOrHiddenIframeStyle(htmlEl)) return false;
+
+    const parseDimOk = (attrVal: string, styleVal: string, minPx: number): boolean => {
+      const a = (attrVal || '').trim();
+      const s = (styleVal || '').trim();
+      if (a === '100%' || s === '100%' || s.endsWith('vw') || s.endsWith('vh')) return true;
+      const sNum = parseFloat(s);
+      if (Number.isFinite(sNum) && sNum >= minPx) return true;
+      const aNum = parseFloat(a);
+      if (Number.isFinite(aNum) && aNum >= minPx) return true;
+      return false;
+    };
+
+    let widthOk = parseDimOk(htmlEl.getAttribute('width') || '', htmlEl.style?.width || '', 180);
+    let heightOk = parseDimOk(htmlEl.getAttribute('height') || '', htmlEl.style?.height || '', 50);
+
+    if (!htmlEl.isConnected && allowUnconnectedPendingLayout && !widthOk && !heightOk) {
+      // Widget SDKs frequently assign `iframe.src` one statement before `iframe.width = '304'` / `appendChild(iframe)`.
+      // Deferred microtask verification aborts the frame if synchronous setup subsequently hides or shrinks it.
+      return true;
+    }
+
+    if ((!widthOk || !heightOk) && htmlEl.isConnected) {
+      try {
+        const st = window.getComputedStyle(htmlEl);
+        if (st.display === 'none' || st.visibility === 'hidden') return false;
+        const rect = htmlEl.getBoundingClientRect();
+        if (rect.width >= 180) widthOk = true;
+        if (rect.height >= 50) heightOk = true;
+      } catch {
+        // Ignore
+      }
+    }
+    return widthOk && heightOk;
+  }
+
+  function isBenignInteractiveWidgetIframeLoad(
+    el: Element,
+    rawUrl: string,
+    allowUnconnectedPendingLayout = false
+  ): boolean {
+    if (!isInteractiveSizedWidgetIframe(el, allowUnconnectedPendingLayout)) return false;
+    const now = SafeDateNow();
+    if (lastCrossSiteSecretReadAt > 0 && now - lastCrossSiteSecretReadAt <= 120_000) return false;
+    if (lastHiddenAutofillTrapAt > 0 && now - lastHiddenAutofillTrapAt <= 30_000) return false;
+
+    try {
+      const parsed = new SafeURL(rawUrl, document.baseURI || location.href);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (parsed.search.length < 7) return true;
+      let paramCount = 0;
+      for (const [k] of parsed.searchParams) {
+        if (k) paramCount++;
+        if (paramCount >= 2) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function findConnectedEmbeddedIframeByName(targetName: string): HTMLIFrameElement | null {
+    const trimmed = targetName.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    if (lower === '_blank' || lower === '_self' || lower === '_top' || lower === '_parent') {
+      return null;
+    }
+    try {
+      const iframes = document.querySelectorAll?.('iframe[name]');
+      if (iframes) {
+        for (let i = 0; i < Math.min(iframes.length, 64); i++) {
+          const f = iframes[i] as HTMLIFrameElement;
+          if (f.isConnected && (f.getAttribute('name') === trimmed || f.name === trimmed)) {
+            return f;
+          }
+        }
+      }
+      const hosts = document.querySelectorAll?.('*');
+      if (hosts) {
+        for (let i = 0; i < Math.min(hosts.length, 250); i++) {
+          const sr = hosts[i].shadowRoot;
+          if (!sr) continue;
+          const sFrames = sr.querySelectorAll('iframe[name]');
+          for (let j = 0; j < Math.min(sFrames.length, 16); j++) {
+            const sf = sFrames[j] as HTMLIFrameElement;
+            if (sf.isConnected && (sf.getAttribute('name') === trimmed || sf.name === trimmed)) {
+              return sf;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore DOM query errors
+    }
+    return null;
+  }
+
+  function hasConnectedEmbeddedIframeByName(targetName: string): boolean {
+    return findConnectedEmbeddedIframeByName(targetName) !== null;
+  }
+
   function hookUrlSetter<T extends Element>(
     proto: T | undefined,
     prop: 'src' | 'href' | 'data' | 'ping' | 'poster' | 'srcset' | 'imageSrcset'
@@ -2060,8 +2210,25 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             if (url && !checkPingListAllowed(url)) return;
           } else if (prop === 'srcset' || prop === 'imageSrcset') {
             if (url && !checkSrcsetAllowed(url)) return;
-          } else if (url && !checkOutboundRequest(url, 0, 'subresource')) {
-            return;
+          } else if (url) {
+            const isWidgetIframe =
+              tag === 'IFRAME' && prop === 'src' && isBenignInteractiveWidgetIframeLoad(this, url, true);
+            if (!isWidgetIframe) {
+              if (!checkOutboundRequest(url, 0, 'subresource')) return;
+            } else if (!this.isConnected && typeof queueMicrotask === 'function') {
+              const frameRef = this as unknown as HTMLIFrameElement;
+              queueMicrotask(() => {
+                if (hasExplicitTinyOrHiddenIframeStyle(frameRef) || (frameRef.isConnected && !isInteractiveSizedWidgetIframe(frameRef, false))) {
+                  if (!checkOutboundRequest(url, 0, 'subresource')) {
+                    try {
+                      origSet.call(this, 'about:blank');
+                    } catch {
+                      // Ignore
+                    }
+                  }
+                }
+              });
+            }
           }
           origSet.call(this, val);
         }, `set ${prop}`)
@@ -2337,6 +2504,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       (lower === 'src' || lower === 'href' || lower === 'xlink:href' || lower === 'data' || lower === 'poster') &&
       SUBRESOURCE_TAGS.has(tag)
     ) {
+      if (tag === 'IFRAME' && lower === 'src' && isBenignInteractiveWidgetIframeLoad(el, val)) {
+        return true;
+      }
       return checkOutboundRequest(val, 0, 'subresource');
     }
     return true;
@@ -2785,6 +2955,15 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             proxied = new Proxy(rawStyle, {
               get(target, prop) {
                 const v = Reflect.get(target, prop, target);
+                if (
+                  typeof v === 'function' &&
+                  typeof prop === 'string' &&
+                  typeof CSSStyleDeclaration !== 'undefined' &&
+                  prop in CSSStyleDeclaration.prototype &&
+                  v === (CSSStyleDeclaration.prototype as unknown as Record<string, unknown>)[prop]
+                ) {
+                  return v;
+                }
                 return typeof v === 'function' ? v.bind(target) : v;
               },
               set(target, prop, value) {
@@ -3123,7 +3302,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             (absUrl && !isSameSite(location.href, absUrl));
           if (isUntrusted && sw.port) {
             const origPortPost = sw.port.postMessage.bind(sw.port);
-            sw.port.postMessage = function (message: unknown, ...rest: unknown[]): void {
+            sw.port.postMessage = cloakAsNative(function (message: unknown, ...rest: unknown[]): void {
               if (isActive('skimmerGuard') && isSecretExfilWindowActive()) {
                 emitSignal({
                   type: 'WEBRTC_OR_WORKER_EXFIL',
@@ -3145,7 +3324,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
                 return;
               }
               return (origPortPost as (...args: unknown[]) => void)(message, ...rest);
-            };
+            }, 'postMessage');
           }
           return sw;
         }
@@ -4144,6 +4323,14 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         }
       }
 
+      // Navigating an already-mounted embedded `<iframe name="...">` in-page does not spawn a new browser tab/popup.
+      if (target && !features && hasConnectedEmbeddedIframeByName(String(target))) {
+        if (rawUrl && !checkOutboundRequest(rawUrl, 0, 'subresource')) {
+          return null;
+        }
+        return origWindowOpen(url, target, features);
+      }
+
       const absUrl = resolveUrlSafe(rawUrl);
       const now = SafeDateNow();
       if (now - windowOpenResetAt > 4000) {
@@ -4413,6 +4600,24 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     true
   );
 
+  function computeZeroPlaintextFormValueBytes(form: HTMLFormElement): number {
+    let total = 0;
+    const controls = form.elements;
+    if (!controls || typeof controls.length !== 'number') return 0;
+    for (let i = 0; i < Math.min(controls.length, 64); i++) {
+      const ctrl = controls[i] as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+      if (!ctrl || !('name' in ctrl) || !ctrl.name) continue;
+      if (isTextControlElement(ctrl) && isSensitiveFieldMetadata(extractFieldMeta(ctrl))) {
+        if (isPopulatedSensitiveInput(ctrl)) total += 32;
+        continue;
+      }
+      if ('value' in ctrl && typeof ctrl.value === 'string') {
+        total += ctrl.value.length;
+      }
+    }
+    return total;
+  }
+
   // Block programmatic form.submit() / form.requestSubmit() used as a stealth cross-site exfil / new-tab / redirect bypass
   function isProgrammaticCrossSiteFormAllowed(
     form: HTMLFormElement,
@@ -4425,25 +4630,49 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     const rawAction =
       submitter?.getAttribute?.('formaction') || form.getAttribute?.('action') || form.action || '';
     const actionAbs = resolveUrlSafe(rawAction);
-    if (actionAbs && !isSameSite(location.href, actionAbs)) {
-      // Catch programmatic cross-site POST/GET form exfiltration right after a script read a sensitive field!
-      if (!checkOutboundRequest(actionAbs, 32, 'http')) {
-        return false;
-      }
-    }
-    if (!isActive('runtimeIsolation')) return true;
     const method = (
       submitter?.getAttribute?.('formmethod') ||
       form.getAttribute?.('method') ||
       form.method ||
       'GET'
     ).toUpperCase();
-    const target = (
+    const rawTarget = (
       submitter?.getAttribute?.('formtarget') ||
       form.getAttribute?.('target') ||
       form.target ||
       ''
-    ).toLowerCase();
+    ).trim();
+    const target = rawTarget.toLowerCase();
+    const embeddedTargetFrame = findConnectedEmbeddedIframeByName(rawTarget);
+    const loadsInsideEmbeddedChildFrame =
+      embeddedTargetFrame !== null ||
+      (window !== window.top && (target === '' || target === '_self'));
+
+    if (actionAbs && !isSameSite(location.href, actionAbs)) {
+      const formPayloadBytes = computeZeroPlaintextFormValueBytes(form);
+      let namedInputCount = 0;
+      const controls = form.elements;
+      if (controls && typeof controls.length === 'number') {
+        for (let i = 0; i < Math.min(controls.length, 32); i++) {
+          const c = controls[i] as { name?: string } | undefined;
+          if (c && c.name) namedInputCount++;
+        }
+      }
+      const looksLikeSingleParamSecretDump =
+        isSecretExfilWindowActive() && namedInputCount === 1 && formPayloadBytes >= 12;
+      const isBenignWidgetFrameInit =
+        method === 'GET' &&
+        embeddedTargetFrame !== null &&
+        !formHasPopulatedUserSensitiveField(form) &&
+        !looksLikeSingleParamSecretDump &&
+        isBenignInteractiveWidgetIframeLoad(embeddedTargetFrame, actionAbs);
+      if (!isBenignWidgetFrameInit) {
+        if (!checkOutboundRequest(actionAbs, formPayloadBytes, 'http')) {
+          return false;
+        }
+      }
+    }
+    if (!isActive('runtimeIsolation')) return true;
     const clickedInsideForm =
       Boolean(lastClickTarget?.closest('form')) ||
       Boolean(submitter && lastClickTarget && (lastClickTarget === submitter || submitter.contains(lastClickTarget)));
@@ -4451,6 +4680,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       actionAbs &&
       !isSameSite(location.href, actionAbs) &&
       !clickedInsideForm &&
+      !loadsInsideEmbeddedChildFrame &&
       (target === '_blank' || method === 'GET')
     ) {
       emitSignal({
@@ -4614,13 +4844,23 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         !isSameSite(location.href, absHref) &&
         !this.hasAttribute('download')
       ) {
-        const anchorTarget = (this.getAttribute('target') || this.target || '').toLowerCase();
-        const opensNewWindow = anchorTarget !== '' && anchorTarget !== '_self' && anchorTarget !== '_top' && anchorTarget !== '_parent';
+        const rawAnchorTarget = (this.getAttribute('target') || this.target || '').trim();
+        const anchorTarget = rawAnchorTarget.toLowerCase();
+        const loadsInsideEmbeddedChildFrame =
+          hasConnectedEmbeddedIframeByName(rawAnchorTarget) ||
+          (window !== window.top && (anchorTarget === '' || anchorTarget === '_self'));
+        const opensNewWindow =
+          !loadsInsideEmbeddedChildFrame &&
+          anchorTarget !== '' &&
+          anchorTarget !== '_self' &&
+          anchorTarget !== '_top' &&
+          anchorTarget !== '_parent';
         const now = SafeDateNow();
         const userClickedIntentionalButton =
           now - lastClickAt < 2500 && isCompactNonMediaInteractiveButton(lastClickTarget);
         const allowSameTabAction =
-          !opensNewWindow && (userClickedIntentionalButton || STRUCTURAL_AUTH_OR_SHARE_URL_REGEX.test(absHref));
+          loadsInsideEmbeddedChildFrame ||
+          (!opensNewWindow && (userClickedIntentionalButton || STRUCTURAL_AUTH_OR_SHARE_URL_REGEX.test(absHref)));
 
         if (!allowSameTabAction) {
           emitSignal({
@@ -4694,6 +4934,18 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       // Touching cw.fetch throws SecurityError if cross-origin, which we safely ignore
       if (typeof cw.fetch === 'function') {
         patchedWindows.add(childWin);
+        if (sharedCloakedToString && cw.Function?.prototype) {
+          try {
+            Object.defineProperty(cw.Function.prototype, 'toString', {
+              configurable: true,
+              writable: true,
+              enumerable: false,
+              value: sharedCloakedToString
+            });
+          } catch {
+            // Ignore frozen child Function.prototype
+          }
+        }
         cw.fetch = window.fetch;
         if (cw.Request && window.Request) cw.Request = window.Request;
         cw.open = window.open;
@@ -4738,10 +4990,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
         configurable: true,
         enumerable: cwDesc.enumerable,
-        get: function (this: HTMLIFrameElement): Window | null {
+        get: cloakAsNative(function (this: HTMLIFrameElement): Window | null {
           const win = rawIframeCwGet.call(this);
           return patchSameOriginChildWindow(win);
-        }
+        }, 'get contentWindow')
       });
     } catch {
       // Ignore
@@ -4755,11 +5007,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', {
         configurable: true,
         enumerable: cdDesc.enumerable,
-        get: function (this: HTMLIFrameElement): Document | null {
+        get: cloakAsNative(function (this: HTMLIFrameElement): Document | null {
           const doc = rawCdGet.call(this);
           if (doc?.defaultView) patchSameOriginChildWindow(doc.defaultView);
           return doc;
-        }
+        }, 'get contentDocument')
       });
     } catch {
       // Ignore
@@ -4774,9 +5026,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         Object.defineProperty(HTMLObjectElement.prototype, 'contentWindow', {
           configurable: true,
           enumerable: objCwDesc.enumerable,
-          get: function (this: HTMLObjectElement): Window | null {
+          get: cloakAsNative(function (this: HTMLObjectElement): Window | null {
             return patchSameOriginChildWindow(rawObjCw.call(this));
-          }
+          }, 'get contentWindow')
         });
       } catch {
         // Ignore
@@ -4817,7 +5069,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       return false;
     }
 
-    if (isActive('runtimeIsolation')) {
+    if (isActive('runtimeIsolation') && window === window.top) {
       const absUrl = resolveUrlSafe(refreshUrl);
       if (absUrl && !isSameSite(location.href, absUrl) && !lastClickedCrossSiteAnchor) {
         emitSignal({

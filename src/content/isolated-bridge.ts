@@ -404,12 +404,14 @@ import { ShadowWarningBanner } from './shadow-banner';
       return false;
     }
 
-    function hasCrossSiteClickjackTarget(el: HTMLElement): boolean {
+    function hasCrossSiteClickjackTarget(el: HTMLElement, opacity: number): boolean {
       if (el.tagName === 'A') {
         const href = (el as HTMLAnchorElement).href || el.getAttribute('href') || '';
         return Boolean(href && !isSameSite(location.href, href));
       }
       if (el.tagName === 'IFRAME') {
+        // Pre-mounted off-screen / opacity:0 widget iframes waiting to open are not active UI-redressing traps
+        if (opacity < 0.002) return false;
         const src = (el as HTMLIFrameElement).src || el.getAttribute('src') || '';
         return Boolean(src && !isSameSite(location.href, src));
       }
@@ -420,20 +422,44 @@ import { ShadowWarningBanner } from './shadow-banner';
       if (isSemanticModal) return false;
 
       if (el.onclick) return true;
-      const targets = el.querySelectorAll('a[href], iframe[src]');
-      const limit = Math.min(targets.length, 12);
-      for (let i = 0; i < limit; i++) {
-        const node = targets[i];
-        const url =
-          node.tagName === 'A'
-            ? (node as HTMLAnchorElement).href
-            : (node as HTMLIFrameElement).src;
+      const anchors = el.querySelectorAll('a[href]');
+      const aLimit = Math.min(anchors.length, 12);
+      for (let i = 0; i < aLimit; i++) {
+        const url = (anchors[i] as HTMLAnchorElement).href;
         if (url && (url.startsWith('http://') || url.startsWith('https://')) && !isSameSite(location.href, url)) {
           return true;
         }
       }
+      // Pre-mounted hidden widget wrappers (`opacity: 0`, e.g. Google reCAPTCHA bframe container or Turnstile/3DS modal
+      // waiting for `iframe.onload` before transitioning to `opacity: 1`) must NOT be disabled while at `opacity === 0`!
+      if (opacity >= 0.002) {
+        const iframes = el.querySelectorAll('iframe[src]');
+        const fLimit = Math.min(iframes.length, 8);
+        for (let i = 0; i < fLimit; i++) {
+          const f = iframes[i] as HTMLIFrameElement;
+          const url = f.src;
+          if (url && (url.startsWith('http://') || url.startsWith('https://')) && !isSameSite(location.href, url)) {
+            const fr = f.getBoundingClientRect();
+            if (fr.width >= 120 && fr.height >= 80 && fr.bottom > 0 && fr.right > 0) {
+              return true;
+            }
+          }
+        }
+      }
       return false;
     }
+
+    function computeVisibleViewportRatio(rect: DOMRect, vw: number, vh: number): number {
+      const visLeft = Math.max(0, rect.left);
+      const visTop = Math.max(0, rect.top);
+      const visRight = Math.min(vw, rect.right);
+      const visBottom = Math.min(vh, rect.bottom);
+      const visWidth = Math.max(0, visRight - visLeft);
+      const visHeight = Math.max(0, visBottom - visTop);
+      return (visWidth * visHeight) / (vw * vh);
+    }
+
+    const clickjackDisabledElements = new WeakSet<HTMLElement>();
 
     function scanSuspiciousOverlays(): void {
       if (
@@ -449,12 +475,27 @@ import { ShadowWarningBanner } from './shadow-banner';
 
       const vw = Math.max(window.innerWidth, 1);
       const vh = Math.max(window.innerHeight, 1);
-      const viewportArea = vw * vh;
+      // Compact embedded widget subframes (e.g. 304x78 verification / payment / embed boxes) own their small
+      // internal frame box and cannot overlay the user's top-level webpage viewport.
+      if (window !== window.top && (vw < 420 || vh < 280)) {
+        return;
+      }
 
       const candidates = collectOverlayCandidates(vw, vh);
 
       for (const el of candidates) {
-        if (neutralizedElements.has(el) || isBannerHostId(el.id)) continue;
+        if (isBannerHostId(el.id)) continue;
+        if (clickjackDisabledElements.has(el)) {
+          // If a previously transparent container has since transitioned to visible UI (`opacity >= 0.5`), restore interaction!
+          const curOpacity = parseFloat(window.getComputedStyle(el).opacity || '1');
+          if (curOpacity >= 0.5) {
+            clickjackDisabledElements.delete(el);
+            neutralizedElements.delete(el);
+            el.style.removeProperty('pointer-events');
+          }
+          continue;
+        }
+        if (neutralizedElements.has(el)) continue;
         if (el.tagName === 'MAIN' || el.tagName === 'ARTICLE') continue;
         const style = window.getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden') continue;
@@ -467,7 +508,9 @@ import { ShadowWarningBanner } from './shadow-banner';
         if (zIndex < 100) continue;
 
         const rect = el.getBoundingClientRect();
-        const areaRatio = (Math.max(0, rect.width) * Math.max(0, rect.height)) / viewportArea;
+        // Clamp to actual on-screen viewport intersection so off-screen pre-mounted widgets (e.g. reCAPTCHA `top: -10000px`)
+        // have `areaRatio === 0` and are never falsely disabled!
+        const areaRatio = computeVisibleViewportRatio(rect, vw, vh);
         if (!isTopLayer && areaRatio < 0.2) continue;
         if (isTopLayer && areaRatio < 0.05) continue;
 
@@ -478,9 +521,10 @@ import { ShadowWarningBanner } from './shadow-banner';
           areaRatio >= 0.3 &&
           style.pointerEvents !== 'none' &&
           !isMidFadeTransitionOrAnimation(style) &&
-          hasCrossSiteClickjackTarget(el)
+          hasCrossSiteClickjackTarget(el, opacity)
         ) {
           neutralizedElements.add(el);
+          clickjackDisabledElements.add(el);
           el.style.setProperty('pointer-events', 'none', 'important');
           reportSignalToBackground({
             type: 'CLICKJACKING_OVERLAY',

@@ -42,8 +42,31 @@ const NON_TEXT_INPUT_TYPES = new Set([
   'week',
   'time',
   'image',
-  'reset'
+  'reset',
+  'email',
+  'tel',
+  'url',
+  'search'
 ]);
+
+const NON_SECRET_IDENTITY_AUTOCOMPLETE = new Set([
+  'username',
+  'email',
+  'tel',
+  'tel-national',
+  'name',
+  'given-name',
+  'family-name',
+  'nickname',
+  'organization',
+  'street-address',
+  'postal-code',
+  'country'
+]);
+
+const ACCOUNT_RECOVERY_LOOKUP_HINT_REGEX =
+  /(?:(?:reset|forgot|recover)[_-]?passw(?:ord)?[_-]?(?:email|user|username|login|account|phone|query)|電子郵件|電話|用戶名稱|使用者名稱|\b(?:email|phone|username)\b)/i;
+const EXPLICIT_SECRET_PROMPT_REGEX = /(?:新密碼|輸入密碼|確認密碼|new\s*password|enter\s*password|confirm\s*password)/i;
 
 const STATIC_MEDIA_OR_FONT_PATH_REGEX =
   /\.(?:jpe?g|webp|avif|heic|mp4|m4s|m4v|m4a|webm|ts|m3u8|mpd|aac|mp3|ogg|opus|woff2?|ttf|otf)$/i;
@@ -100,12 +123,30 @@ export function isSensitiveFieldMetadata(meta: FieldMetadata): boolean {
   }
 
   const ac = (meta.autocomplete || '').toLowerCase().trim();
-  if (ac && (SENSITIVE_AUTOCOMPLETE.has(ac) || ac.startsWith('cc-'))) {
-    return true;
+  if (ac) {
+    if (SENSITIVE_AUTOCOMPLETE.has(ac) || ac.startsWith('cc-')) {
+      return true;
+    }
+    if (NON_SECRET_IDENTITY_AUTOCOMPLETE.has(ac)) {
+      return false;
+    }
   }
 
   const descriptor = `${meta.name} ${meta.id} ${meta.placeholder} ${meta.ariaLabel}`;
-  return SENSITIVE_FIELD_ATTR_REGEX.test(descriptor);
+  if (!SENSITIVE_FIELD_ATTR_REGEX.test(descriptor)) {
+    return false;
+  }
+
+  // Do not misclassify "Forgot/Reset Password" email/phone/username lookup inputs (`name="reset_password_email"`
+  // or `placeholder="電子郵件、電話或用戶名稱"`) as live password inputs when `type !== 'password'`!
+  if (
+    ACCOUNT_RECOVERY_LOOKUP_HINT_REGEX.test(descriptor) &&
+    !EXPLICIT_SECRET_PROMPT_REGEX.test(`${meta.placeholder} ${meta.ariaLabel}`)
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 export function isCredentialStorageKey(key: string): boolean {

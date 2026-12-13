@@ -106,7 +106,7 @@ const victimServer = http.createServer((req, res) => {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Content-Disposition': `attachment; filename="${filename}"`
     });
-    res.end(`BlueGate Safe Test Fixture — harmless text file named ${filename}\n`);
+    res.end(`Basalt Safe Test Fixture — harmless text file named ${filename}\n`);
     return;
   }
 
@@ -173,7 +173,7 @@ const attackerServer = http.createServer((req, res) => {
       'Content-Type': 'application/octet-stream',
       'Content-Disposition': `attachment; filename="${filename}"`
     });
-    res.end(`BlueGate Simulated Cross-Site Dropper Fixture (harmless text): ${filename}\n`);
+    res.end(`Basalt Simulated Cross-Site Dropper Fixture (harmless text): ${filename}\n`);
     return;
   }
 
