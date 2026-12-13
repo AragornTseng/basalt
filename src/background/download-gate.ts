@@ -22,6 +22,9 @@ function computePriorBehavioralRiskScore(tabState: TabRiskState | null): number 
     if (s.score > prev) maxByType.set(s.type, s.score);
   }
   if (maxByType.size === 0) return 0;
+  // Passive hardware fingerprinting alone (e.g. anti-bot SDKs or WebGL GPU detection on software download pages)
+  // must not inflate download risk unless paired with at least one other behavioral risk signal!
+  if (maxByType.size === 1 && maxByType.has('FINGERPRINT_BURST')) return 0;
   let total = 0;
   for (const val of maxByType.values()) total += val;
   if (maxByType.size >= 2) total += 10 * (maxByType.size - 1);

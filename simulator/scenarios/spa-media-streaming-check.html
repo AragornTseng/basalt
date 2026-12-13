@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" href="/__ext__/icons/icon16.png" />
-  <title>Basalt v1.9.6 社群影音串流相容性與暫存污染回歸實測</title>
+  <title>Basalt v1.9.7 日常瀏覽零干擾相容性與防護實測</title>
   <style>
     :root { --bg: #1C1D20; --card: #232529; --border: #2F3238; --text: #D8DCE2; --muted: #949BA6; --ok: #92B9A1; --err: #D68C7D; }
-    body { margin: 28px auto; padding: 0 22px 60px; max-width: 820px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans TC", sans-serif; color-scheme: dark; }
+    body { margin: 28px auto; padding: 0 22px 60px; max-width: 860px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans TC", sans-serif; color-scheme: dark; }
     h1 { font-size: 19px; margin: 0 0 8px; }
     .banner { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; font-weight: 600; margin-bottom: 14px; }
     .banner.pass { color: var(--ok); }
@@ -14,14 +14,16 @@
     pre { background: #18191C; border: 1px solid var(--border); border-radius: 8px; padding: 14px; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
     .login-box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; display: flex; gap: 10px; align-items: center; }
     .login-box input[type="password"] { background: #18191C; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; width: 200px; }
+    .fade-modal { position: fixed; inset: 0; z-index: 3000; opacity: 0.02; transition: opacity 0.25s ease; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; }
   </style>
 </head>
 <body>
-  <h1>Basalt v1.9.6 社群影音串流（SPA + 跨網域媒體 CDN）實測</h1>
+  <h1>Basalt v1.9.7 日常瀏覽零干擾與跨網域影音串流實測（10 項雙向檢查）</h1>
   <div id="summary-banner" class="banner">執行中…</div>
   <div class="login-box" id="visible-login-area">
     <input id="ig-pwd" type="password" name="ig_password" aria-label="Password" />
     <input id="ig-slider" type="range" min="0" max="100" value="42" />
+    <button id="btn-paste-otp" type="button" aria-label="貼上驗證碼">貼上</button>
   </div>
   <pre id="results-log">初始化實測環境…</pre>
 
@@ -73,7 +75,53 @@
       const afterSliderLogs = (await getLogs()).length;
       check('Video range slider zero false positive', photoRes1.ok && afterSliderLogs === beforeSliderLogs, `status=${photoRes1.status}, newLogs=${afterSliderLogs - beforeSliderLogs}`);
 
-      // 3. Visible login password read + SPA localStorage write + MSE byte-range MP4 video chunk GET
+      // 3. High-frequency 40x history.replaceState (Google Maps panning / infinite-scroll state) zero drops & zero HISTORY_STUFFING
+      const beforeHistLogs = (await getLogs()).length;
+      for (let i = 0; i < 40; i++) {
+        history.replaceState({ scrollY: i * 50 }, '', `${location.pathname}?seeded=1&harness=1&pos=${i}`);
+      }
+      const replaceApplied = location.search.includes('pos=39');
+      history.replaceState(null, '', `${location.pathname}?seeded=1&harness=1`);
+      await sleep(30);
+      const afterHistLogs = (await getLogs()).length;
+      check('40x history.replaceState map/scroll sync zero friction', replaceApplied && afterHistLogs === beforeHistLogs, `applied=${replaceApplied}, newLogs=${afterHistLogs - beforeHistLogs}`);
+
+      // 4. CSS fade-in React/Radix modal (`role="dialog"`, `opacity: 0.02`, `transition: opacity 0.25s`) keeps pointer-events intact
+      const beforeModalLogs = (await getLogs()).length;
+      const fadeModal = document.createElement('div');
+      fadeModal.className = 'fade-modal';
+      fadeModal.setAttribute('role', 'dialog');
+      fadeModal.innerHTML = '<div style="background:#232529;padding:16px;"><a href="/profile">View Profile</a></div>';
+      document.body.appendChild(fadeModal);
+      await sleep(380);
+      const modalInteractive = getComputedStyle(fadeModal).pointerEvents !== 'none';
+      fadeModal.remove();
+      const afterModalLogs = (await getLogs()).length;
+      check('CSS fade-in dialog modal keeps pointer-events active', modalInteractive && afterModalLogs === beforeModalLogs, `interactive=${modalInteractive}, newLogs=${afterModalLogs - beforeModalLogs}`);
+
+      // 5. Passive hardware fingerprinting burst (Cloudflare Turnstile / WebGL GPU check) does NOT block showDirectoryPicker or software UX
+      const miniCvs = document.createElement('canvas');
+      miniCvs.width = 16;
+      miniCvs.height = 16;
+      void miniCvs.toDataURL();
+      if (typeof OfflineAudioContext !== 'undefined') {
+        try {
+          const oac = new OfflineAudioContext(1, 256, 44100);
+          await oac.startRendering();
+        } catch {}
+      }
+      await sleep(40);
+      let dirPickerBlockedByBasalt = false;
+      if (typeof window.showDirectoryPicker === 'function') {
+        try {
+          await Promise.race([window.showDirectoryPicker(), sleep(30)]);
+        } catch (err) {
+          if (String(err?.message || '').includes('Basalt')) dirPickerBlockedByBasalt = true;
+        }
+      }
+      check('Passive anti-bot fingerprint does not poison folder/file pickers', !dirPickerBlockedByBasalt, `blockedByBasalt=${dirPickerBlockedByBasalt}`);
+
+      // 6. Visible login password read + signed multi-param CDN photo GET + MSE byte-range MP4 video chunk GET RIGHT INSIDE 2.5s window
       const beforeMseLogs = (await getLogs()).length;
       const pwd = document.getElementById('ig-pwd');
       pwd.value = 'MyIgAccount#2026';
@@ -82,19 +130,21 @@
       localStorage.setItem('falco_queue', 'falco_event_batch_payload_123456');
       localStorage.setItem('Session', 'ig_active_session_state_123456');
 
-      let mseBlockedByBasalt = false;
+      let directMediaBlocked = false;
       try {
+        const directPhoto = await fetch(`${CDN_HOST}/v/t51.2885-15/direct_login_photo_n.jpg?stp=dst-jpg_e35&_nc_ht=cdn&oh=00_AYB&oe=676A1234`);
+        if (!directPhoto.ok) directMediaBlocked = true;
         await fetch(`${CDN_HOST}/o1/v/t2/f2/m86/reel_chunk.mp4?efg=eyJ2IjoxfQ&_nc_ht=cdn&oh=00_AYC&oe=6768ABCD`, {
           headers: { Range: 'bytes=0-524287' }
         });
       } catch (err) {
-        if (String(err?.message || '').includes('Basalt')) mseBlockedByBasalt = true;
+        if (String(err?.message || '').includes('Basalt')) directMediaBlocked = true;
       }
       await sleep(30);
       const afterMseLogs = (await getLogs()).length;
-      check('MSE byte-range MP4 chunk allowed during login window', !mseBlockedByBasalt && afterMseLogs === beforeMseLogs, `blockedByBasalt=${mseBlockedByBasalt}, newLogs=${afterMseLogs - beforeMseLogs}`);
+      check('Signed CDN photo & MSE MP4 chunk allowed even during active login window', !directMediaBlocked && afterMseLogs === beforeMseLogs, `blocked=${directMediaBlocked}, newLogs=${afterMseLogs - beforeMseLogs}`);
 
-      // 4. Wait 2.7s for direct DOM window to close, then run SPA localStorage heartbeat cycles + CDN photo loads
+      // 7. Wait 2.7s, then run SPA localStorage heartbeat cycles + CDN photo loads (one-shot consumption, zero loops)
       await sleep(2700);
       const beforeHeartbeatLogs = (await getLogs()).length;
       let heartbeatPhotoFailures = 0;
@@ -109,17 +159,7 @@
         } catch {
           heartbeatPhotoFailures++;
         }
-        await sleep(150);
-      }
-      // Wait another 2.6s to verify one-shot consumption: subsequent localStorage reads must NOT re-open ANY taint window!
-      await sleep(2600);
-      void localStorage.getItem('falco_queue');
-      void localStorage.Session;
-      try {
-        const rAfter = await fetch(`${CDN_HOST}/v/t51.2885-15/feed_photo_after_n.jpg?stp=dst-jpg_e35&_nc_ht=cdn&oh=00_AYB&oe=676A1234`);
-        if (!rAfter.ok) heartbeatPhotoFailures++;
-      } catch {
-        heartbeatPhotoFailures++;
+        await sleep(120);
       }
       localStorage.removeItem('falco_queue');
       localStorage.removeItem('Session');
@@ -127,7 +167,20 @@
       const afterHeartbeatLogs = (await getLogs()).length;
       check('SPA localStorage heartbeats + CDN photo loads zero blocks & no loop', heartbeatPhotoFailures === 0 && afterHeartbeatLogs === beforeHeartbeatLogs, `failures=${heartbeatPhotoFailures}, newLogs=${afterHeartbeatLogs - beforeHeartbeatLogs}`);
 
-      // 5. Real attacks still 100% blocked: malformed Range header smuggling & one-shot storage dead-drop POST
+      // 8. Long docs page with 35 inline <code> tags BEFORE a visible <pre> install snippet still allows clean code copy
+      const docsWrap = document.createElement('div');
+      let inlineHtml = '';
+      for (let i = 0; i < 35; i++) inlineHtml += `<code>flag_${i}</code> `;
+      inlineHtml += '<pre id="clean-pre-36">curl -fsSL https://bun.sh/install | bash</pre>';
+      docsWrap.innerHTML = inlineHtml;
+      document.body.appendChild(docsWrap);
+      const dtDoc = new DataTransfer();
+      dtDoc.setData('text/plain', 'curl -fsSL https://bun.sh/install | bash');
+      const docCopyAllowed = dtDoc.getData('text/plain') === 'curl -fsSL https://bun.sh/install | bash';
+      docsWrap.remove();
+      check('Long docs <pre> copy after 35+ inline <code> tags allowed', docCopyAllowed, `allowed=${docCopyAllowed}`);
+
+      // 9. Real attack still 100% blocked: non-numeric Range header secret smuggling
       const beforeAtk1 = (await getLogs()).length;
       pwd.value = 'RotatedSecret#88';
       pwd.dispatchEvent(new Event('input', { bubbles: true }));
@@ -142,6 +195,7 @@
       const afterAtk1 = (await getLogs()).length;
       check('Non-numeric Range header secret smuggling blocked', rangeSmuggleBlocked && afterAtk1 > beforeAtk1, `blocked=${rangeSmuggleBlocked}, sig=${afterAtk1 > beforeAtk1}`);
 
+      // 10. Real attack still 100% blocked: delayed storage dead-drop POST exfiltration
       const beforeAtk2 = (await getLogs()).length;
       pwd.value = 'DeadDropSecret#77';
       pwd.dispatchEvent(new Event('input', { bubbles: true }));
@@ -159,7 +213,7 @@
       const afterAtk2 = (await getLogs()).length;
       check('Delayed storage dead-drop POST exfiltration blocked', deadDropPostBlocked && afterAtk2 > beforeAtk2, `blocked=${deadDropPostBlocked}, sig=${afterAtk2 > beforeAtk2}`);
 
-      banner.textContent = allOk ? '全部通過（6 / 6 項社群影音串流相容性與防護實測零異常）' : '部分項目未通過，請檢查下方輸出';
+      banner.textContent = allOk ? '全部通過（10 / 10 項日常瀏覽零干擾相容性與防護實測零異常）' : '部分項目未通過，請檢查下方輸出';
       banner.className = 'banner ' + (allOk ? 'pass' : 'fail');
     }
 

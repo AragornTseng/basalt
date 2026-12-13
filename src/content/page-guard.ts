@@ -12,6 +12,7 @@ import {
   analyzeSaveFilePickerRequest,
   detectDangerousProtocol,
   isHiddenAutofillTrap,
+  isLocalOrPrivateHost,
   sanitizeCopySmuggling,
   shouldBlockComputeHijacking
 } from '../detection/runtime-2026';
@@ -174,9 +175,14 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
   function emitSignal(signal: Omit<RiskSignal, 'timestamp'>): void {
     if (!cfg.enabled || cfg.trustedSite || !authNonce || !signalEventName) return;
-    // Purely passive observational / allowed-copy notices (`BLOB_OR_SCRIPT_DOWNLOAD`, `TOKEN_EXFIL`, or `actionTaken === 'warned'`)
-    // must NOT inflate `localTabRiskScore` into blocking legitimate `webkitdirectory` / WebHID / showDirectoryPicker / getUserMedia!
-    if (signal.type !== 'BLOB_OR_SCRIPT_DOWNLOAD' && signal.type !== 'TOKEN_EXFIL' && signal.actionTaken !== 'warned') {
+    // Purely passive observational / allowed-copy notices (`BLOB_OR_SCRIPT_DOWNLOAD`, `FINGERPRINT_BURST`, `TOKEN_EXFIL`, or `actionTaken === 'warned'`)
+    // must NOT inflate `localTabRiskScore` into blocking legitimate `webkitdirectory` / WebHID / showDirectoryPicker / getUserMedia / PointerLock!
+    if (
+      signal.type !== 'BLOB_OR_SCRIPT_DOWNLOAD' &&
+      signal.type !== 'FINGERPRINT_BURST' &&
+      signal.type !== 'TOKEN_EXFIL' &&
+      signal.actionTaken !== 'warned'
+    ) {
       localTabRiskScore = Math.min(100, localTabRiskScore + (signal.score || 20));
     }
     const payload: MainToIsolatedPayload = origFreeze({
@@ -263,10 +269,33 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   //    - Unauthorized Background Clipboard Reading
   //    - Hidden Unicode Control / Bidi Smuggling Sanitizer
   // =========================================================================
+  const PASTE_UI_HINT_REGEX = /(\b(?:paste|clipboard)\b|貼上|剪貼簿)/i;
   let lastPasteGestureAt = 0;
   document.addEventListener('paste', () => {
     lastPasteGestureAt = SafeDateNow();
   }, true);
+  document.addEventListener(
+    'keydown',
+    (ev: KeyboardEvent) => {
+      if (ev.isTrusted && ((ev.ctrlKey || ev.metaKey) && (ev.key === 'v' || ev.key === 'V') || (ev.shiftKey && ev.key === 'Insert'))) {
+        lastPasteGestureAt = SafeDateNow();
+      }
+    },
+    true
+  );
+  document.addEventListener(
+    'pointerdown',
+    (ev: PointerEvent) => {
+      if (!ev.isTrusted || !(ev.target instanceof Element)) return;
+      const ctrl = ev.target.closest('button, [role="button"], [role="menuitem"], [data-testid]');
+      if (!ctrl) return;
+      const hint = `${ctrl.id || ''} ${ctrl.getAttribute('aria-label') || ''} ${ctrl.getAttribute('title') || ''} ${ctrl.getAttribute('data-testid') || ''} ${(ctrl.textContent || '').slice(0, 48)}`;
+      if (PASTE_UI_HINT_REGEX.test(hint)) {
+        lastPasteGestureAt = SafeDateNow();
+      }
+    },
+    true
+  );
 
   document.addEventListener('copy', (ev: ClipboardEvent) => {
     if (!isActive('clipboardGuard') || !ev.clipboardData) return;
@@ -347,21 +376,35 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     const trimmedCandidate = text.trim();
     let visibleInCleanCodeBlock = false;
     if (trimmedCandidate.length >= 8 && document.body) {
-      const codeBlocks = document.body.querySelectorAll('pre, code');
-      const maxBlocks = Math.min(codeBlocks.length, 24);
-      for (let i = 0; i < maxBlocks; i++) {
-        const block = codeBlocks[i] as HTMLElement;
+      const checkCodeContainerVisible = (block: HTMLElement): boolean => {
         const blockText = (block.textContent || '').trim();
-        if (blockText && blockText.includes(trimmedCandidate)) {
-          const style = window.getComputedStyle(block);
-          const rect = block.getBoundingClientRect();
-          if (
-            style.display !== 'none' &&
-            style.visibility !== 'hidden' &&
-            parseFloat(style.opacity || '1') >= 0.5 &&
-            rect.width >= 40 &&
-            rect.height >= 14
-          ) {
+        if (!blockText || !blockText.includes(trimmedCandidate)) return false;
+        const style = window.getComputedStyle(block);
+        const rect = block.getBoundingClientRect();
+        return (
+          style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          parseFloat(style.opacity || '1') >= 0.5 &&
+          rect.width >= 40 &&
+          rect.height >= 14
+        );
+      };
+
+      const preAndEditors = document.body.querySelectorAll(
+        'pre, .cm-content, .monaco-editor, .ace_editor, textarea[readonly]'
+      );
+      const maxPrimary = Math.min(preAndEditors.length, 80);
+      for (let i = 0; i < maxPrimary; i++) {
+        if (checkCodeContainerVisible(preAndEditors[i] as HTMLElement)) {
+          visibleInCleanCodeBlock = true;
+          break;
+        }
+      }
+      if (!visibleInCleanCodeBlock) {
+        const codeTags = document.body.querySelectorAll('code');
+        const maxCodes = Math.min(codeTags.length, 80);
+        for (let i = 0; i < maxCodes; i++) {
+          if (checkCodeContainerVisible(codeTags[i] as HTMLElement)) {
             visibleInCleanCodeBlock = true;
             break;
           }
@@ -1380,8 +1423,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     } catch {
       return true;
     }
-    const key = `${parsed.hostname}:${parsed.port || '80'}`;
-    if (probedLocalTargets.size < 15) probedLocalTargets.add(key);
+    if (isLocalOrPrivateHost(parsed.hostname) && probedLocalTargets.size < 15) {
+      const defaultPort = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? '443' : '80';
+      probedLocalTargets.add(`${parsed.hostname.toLowerCase()}:${parsed.port || defaultPort}`);
+    }
 
     const probe = analyzeLocalNetworkProbe(
       {
@@ -1436,12 +1481,16 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
     const now = SafeDateNow();
     const effectiveSecretReadAt = getEffectiveSecretDomReadAt();
+    const dDirect = elapsedSince(lastDirectSecretDomReadAt, now);
+    const dRelayed = elapsedSince(lastRelayedSecretReadAt, now);
+    const dCross = elapsedSince(lastCrossSiteSecretReadAt, now);
+    const recentSecretHarvest =
+      (dDirect >= 0 && dDirect <= 120_000) || (dCross >= 0 && dCross <= 120_000);
     const isExitingNow =
       hasPopulatedSensitiveOnPage &&
       hasSecretBeenReadOrKeylogged &&
-      (document.visibilityState === 'hidden' ||
-        (lastPageExitOrHideAt > 0 && now - lastPageExitOrHideAt <= 2_500) ||
-        isExitBeacon);
+      recentSecretHarvest &&
+      ((lastPageExitOrHideAt > 0 && now - lastPageExitOrHideAt <= 2_500) || isExitBeacon);
 
     const hasRecentActivity =
       isExitingNow ||
@@ -1452,8 +1501,6 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       lastCredentialStorageReadAt > 0;
     if (!hasRecentActivity) return true;
 
-    const dDirect = elapsedSince(lastDirectSecretDomReadAt, now);
-    const dRelayed = elapsedSince(lastRelayedSecretReadAt, now);
     const isRelayedOnly = (dDirect < 0 || dDirect > 2_500) && dRelayed >= 0 && dRelayed <= 2_500;
 
     const result = evaluateZeroPlaintextExfiltration(
@@ -2925,6 +2972,24 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   let spawnedWorkerCount = 0;
   let wasmOrWebGpuUsed = false;
   let computeHijackBlocked = false;
+  let tabWasEverForegroundOrInteracted =
+    typeof document !== 'undefined' && document.visibilityState === 'visible';
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.visibilityState === 'visible') {
+        tabWasEverForegroundOrInteracted = true;
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (ev.isTrusted) tabWasEverForegroundOrInteracted = true;
+    },
+    true
+  );
   const activeWorkers = new Set<Worker>();
   const untrustedWorkers = new WeakSet<object>();
 
@@ -2932,12 +2997,13 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     if (!isActive('runtimeIsolation')) return true;
     if (computeHijackBlocked) return false;
 
-    const isHiddenTab = document.hidden || document.visibilityState === 'hidden';
+    const currentlyHidden = Boolean(document.hidden || document.visibilityState === 'hidden');
+    const isUnvisitedHiddenTab = !tabWasEverForegroundOrInteracted && currentlyHidden;
     if (
       shouldBlockComputeHijacking({
         workerCount: spawnedWorkerCount,
         wasmOrWebGpuUsed,
-        isHiddenTab,
+        isHiddenTab: isUnvisitedHiddenTab,
         tabRiskScore: localTabRiskScore
       })
     ) {
@@ -2964,9 +3030,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
           '偵測到隱藏或異常分頁在背景大量啟動 Web Worker 搭配 WebAssembly / WebGPU 佔用處理器資源，已自動終止。',
           'A hidden or anomalous tab spawned multiple Web Workers with WebAssembly/WebGPU compute and was terminated.'
         ),
-        technicalDetail: `Terminated background compute pool (workers=${spawnedWorkerCount}, hidden=${isHiddenTab}, risk=${localTabRiskScore})`,
+        technicalDetail: `Terminated background compute pool (workers=${spawnedWorkerCount}, hidden=${currentlyHidden}, risk=${localTabRiskScore})`,
         actionTaken: 'blocked',
-        silentUi: isHiddenTab
+        silentUi: currentlyHidden
       });
       return false;
     }
@@ -3251,6 +3317,25 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     return false;
   }
 
+  function hasGenuineVisibleCanvas(container: Element): boolean {
+    if (container.tagName?.toUpperCase() === 'CANVAS') {
+      const r = container.getBoundingClientRect();
+      const s = window.getComputedStyle(container);
+      return r.width >= 120 && r.height >= 80 && s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0.15;
+    }
+    const canvases = container.querySelectorAll?.('canvas');
+    if (!canvases || canvases.length === 0) return false;
+    for (let i = 0; i < canvases.length; i++) {
+      const c = canvases[i];
+      const r = c.getBoundingClientRect();
+      const s = window.getComputedStyle(c);
+      if (r.width >= 160 && r.height >= 100 && s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0.15) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   const origRequestFullscreen = Element.prototype.requestFullscreen;
   if (origRequestFullscreen) {
     Element.prototype.requestFullscreen = cloakAsNative(function (
@@ -3258,8 +3343,8 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       options?: FullscreenOptions
     ): Promise<void> {
       if (isActive('overlayHijack')) {
-        const isMedia = hasGenuineVisibleVideo(this);
-        if (!isMedia) {
+        const isMediaOrInteractive = hasGenuineVisibleVideo(this) || hasGenuineVisibleCanvas(this);
+        if (!isMediaOrInteractive) {
           const text = ((this as HTMLElement).textContent || '').slice(0, 1500);
           const overlayRes = analyzeOverlay(
             {
@@ -3307,9 +3392,13 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         ...args: Parameters<typeof origReqPointerLock>
       ): ReturnType<typeof origReqPointerLock> {
         if (isActive('overlayHijack')) {
-          const isCanvas = this.tagName?.toUpperCase() === 'CANVAS';
+          const isInteractiveCanvas = hasGenuineVisibleCanvas(this) || this.tagName?.toUpperCase() === 'CANVAS';
           const hasLockerCues = hasHostageLockerPageCues(samplePageTextFast(5000));
-          if (localTabRiskScore >= 40 || (!isCanvas && (localTabRiskScore >= 20 || hasLockerCues)) || (isCanvas && hasLockerCues)) {
+          if (
+            localTabRiskScore >= 40 ||
+            (!isInteractiveCanvas && (localTabRiskScore >= 20 || hasLockerCues)) ||
+            (isInteractiveCanvas && hasLockerCues)
+          ) {
             emitSignal({
               type: 'UI_HOSTAGE_LOCK',
               score: 80,
@@ -3347,7 +3436,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         if (isActive('overlayHijack')) {
           const fsEl = document.fullscreenElement;
           const isSafeInteractiveFs =
-            fsEl && (fsEl.tagName?.toUpperCase() === 'CANVAS' || hasGenuineVisibleVideo(fsEl));
+            fsEl && (hasGenuineVisibleCanvas(fsEl) || hasGenuineVisibleVideo(fsEl));
           const hasLockerCues = hasHostageLockerPageCues(samplePageTextFast(5000));
           if (localTabRiskScore >= 25 || hasLockerCues || !isSafeInteractiveFs) {
             emitSignal({
@@ -3440,8 +3529,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         apiObj[methodName] = cloakAsNative(function (...args: unknown[]): Promise<unknown> {
           if (isActive('runtimeIsolation')) {
             const coerced = hasDeceptiveHardwareText(samplePageTextFast(5000));
-            const inFs = Boolean(document.fullscreenElement);
-            if (localTabRiskScore >= 25 || coerced || inFs) {
+            const fsEl = document.fullscreenElement;
+            const inSuspiciousFs = Boolean(
+              fsEl && !hasGenuineVisibleCanvas(fsEl) && !hasGenuineVisibleVideo(fsEl)
+            );
+            if (localTabRiskScore >= 25 || coerced || inSuspiciousFs) {
               emitSignal({
                 type: 'HARDWARE_PERIPHERAL_HIJACK',
                 score: 85,
@@ -3581,8 +3673,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         ): Promise<MediaStream> {
           if (isActive('overlayHijack')) {
             const coerced = hasDeceptiveMediaCaptureText(samplePageTextFast(5000));
+            const fsEl = document.fullscreenElement;
             const fullscreenTrap =
-              Boolean(document.fullscreenElement) && !hasGenuineVisibleVideo(document.fullscreenElement!);
+              Boolean(fsEl) && !hasGenuineVisibleVideo(fsEl!) && !hasGenuineVisibleCanvas(fsEl!);
             if (localTabRiskScore >= 40 || coerced || fullscreenTrap) {
               emitSignal({
                 type: 'MEDIA_CAPTURE_HIJACK',
@@ -3724,9 +3817,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     return origPushState(...args);
   }, 'pushState');
 
+  // `history.replaceState` mutates the current entry in-place without adding Back-Button entries
+  // (used at 30-60fps by map panning, scroll-position restoration, and media scrubbers).
   const origReplaceState = history.replaceState.bind(history);
   history.replaceState = cloakAsNative(function (...args: Parameters<typeof origReplaceState>): void {
-    if (!allowHistoryMutation()) return;
     return origReplaceState(...args);
   }, 'replaceState');
 
@@ -3981,7 +4075,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   const MEDIA_CONTROL_HINT_REGEX =
     /\b(play|pause|mute|unmute|volume|fullscreen|seek|progress|vjs-|jw-|plyr|player|播放|暫停|靜音|全螢幕)\b/i;
   const STRUCTURAL_AUTH_OR_SHARE_URL_REGEX =
-    /(?:[?&](?:client_id|redirect_uri|response_type|code_challenge|openid|oauth_token|scope)=|\/(?:oauth2?|authorize|signin|login|auth|sso|checkout|pay|payment|billing|sharer|share|intent|emap|ecmap|cvsmap|storemap|store[-_]?picker|linepay|ecpay|newebpay)\b)/i;
+    /(?:[?&](?:client_id|redirect_uri|response_type|code_challenge|openid|oauth_token|scope)=|\/(?:oauth2?|authorize|signin|login|auth|sso|checkout|pay|payment|billing|sharer|share|intent|emap|ecmap|cvsmap|storemap|store[-_]?picker|linepay|ecpay|newebpay|maps?|invoice|receipt|tracking|calendar|support)\b)/i;
 
   // Distinguishes an intentional compact `<button>` (e.g. OAuth Login / Pay / Share) from video-player controls or page layout containers
   function isCompactNonMediaInteractiveButton(target: Element | null): boolean {
@@ -4512,32 +4606,43 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         return;
       }
 
-      // Block synthetic programmatic <a target="_blank" href="https://external.xyz">.click() pop-under bypass!
+      // Block synthetic programmatic <a target="_blank" href="https://external.xyz">.click() pop-under bypass,
+      // while allowing user-initiated same-tab signed cloud downloads (S3/GCS/Drive) & payment/SSO redirects!
       const absHref = resolveUrlSafe(href);
       if (
         (absHref.startsWith('http://') || absHref.startsWith('https://')) &&
         !isSameSite(location.href, absHref) &&
         !this.hasAttribute('download')
       ) {
-        emitSignal({
-          type: 'POPUNDER_HIJACK',
-          score: 45,
-          severity: 'medium',
-          title: pick(
-            cfg.locale,
-            '已靜默攔截腳本自動點擊開啟外部新分頁',
-            'Silently blocked programmatic anchor.click() to external tab'
-          ),
-          summary: pick(
-            cfg.locale,
-            '網頁腳本建立隱藏外部連結並自動觸發點擊（常見於繞過彈窗封鎖的廣告腳本），已於背景擋下。',
-            'Script created a hidden external link and triggered .click() to bypass popup blockers. Blocked.'
-          ),
-          technicalDetail: `Blocked programmatic HTMLAnchorElement.click() to ${new SafeURL(absHref).hostname}`,
-          actionTaken: 'blocked',
-          silentUi: true
-        });
-        return;
+        const anchorTarget = (this.getAttribute('target') || this.target || '').toLowerCase();
+        const opensNewWindow = anchorTarget !== '' && anchorTarget !== '_self' && anchorTarget !== '_top' && anchorTarget !== '_parent';
+        const now = SafeDateNow();
+        const userClickedIntentionalButton =
+          now - lastClickAt < 2500 && isCompactNonMediaInteractiveButton(lastClickTarget);
+        const allowSameTabAction =
+          !opensNewWindow && (userClickedIntentionalButton || STRUCTURAL_AUTH_OR_SHARE_URL_REGEX.test(absHref));
+
+        if (!allowSameTabAction) {
+          emitSignal({
+            type: 'POPUNDER_HIJACK',
+            score: 45,
+            severity: 'medium',
+            title: pick(
+              cfg.locale,
+              '已靜默攔截腳本自動點擊開啟外部新分頁',
+              'Silently blocked programmatic anchor.click() to external tab'
+            ),
+            summary: pick(
+              cfg.locale,
+              '網頁腳本建立隱藏外部連結並自動觸發點擊（常見於繞過彈窗封鎖的廣告腳本），已於背景擋下。',
+              'Script created a hidden external link and triggered .click() to bypass popup blockers. Blocked.'
+            ),
+            technicalDetail: `Blocked programmatic HTMLAnchorElement.click() to ${new SafeURL(absHref).hostname}`,
+            actionTaken: 'blocked',
+            silentUi: true
+          });
+          return;
+        }
       }
     }
     if (cfg.enabled && !cfg.trustedSite && (href.startsWith('blob:') || href.startsWith('data:'))) {
@@ -4546,7 +4651,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         dlName.length > 0 &&
         !dlName.includes('\u202E') &&
         dlName.split('.').filter(Boolean).length === 2 &&
-        /\.(png|jpe?g|webp|gif|bmp|ico|csv|tsv|json|txt|md|pdf|mp3|wav|ogg|mp4|webm)$/i.test(dlName);
+        /\.(png|jpe?g|webp|gif|bmp|ico|svg|csv|tsv|json|txt|md|pdf|xlsx?|docx?|pptx?|ics|vcf|srt|vtt|xml|ya?ml|mp3|wav|ogg|mp4|webm)$/i.test(
+          dlName
+        );
 
       if (!isBenignSingleDataExport) {
         const safeLabel = dlName || 'unnamed-blob';

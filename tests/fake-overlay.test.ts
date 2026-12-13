@@ -45,7 +45,7 @@ describe('Behavioral Deceptive Overlay & Coerced Permission Guard', () => {
     expect(hasDeceptiveNotificationText('歡迎來到新聞網站，閱讀今日頭條')).toBe(false);
   });
 
-  it('does not false-positive on normal cookie consent modals', () => {
+  it('does not false-positive on normal cookie consent or 2FA OTP paste modals', () => {
     const cookieBanner = analyzeOverlay({
       text: '本網站使用 Cookie 以提供最佳體驗，點擊「接受全部」以繼續瀏覽。',
       coversViewportRatio: 0.3,
@@ -54,5 +54,15 @@ describe('Behavioral Deceptive Overlay & Coerced Permission Guard', () => {
       hasCopyAction: false
     });
     expect(cookieBanner.suspicious).toBe(false);
+
+    const otpModal = analyzeOverlay({
+      text: '兩步驟登入驗證：請輸入或貼上您的 6 位數簡訊驗證碼，並點擊確認執行登入。',
+      coversViewportRatio: 0.5,
+      zIndex: 2000,
+      hasDownloadAction: false,
+      hasCopyAction: true
+    });
+    expect(otpModal.suspicious).toBe(false);
+    expect(otpModal.shouldBlock).toBe(false);
   });
 });

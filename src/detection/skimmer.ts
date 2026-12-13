@@ -51,20 +51,40 @@ const STATIC_MEDIA_OR_FONT_PATH_REGEX =
 const STREAMING_MEDIA_SEGMENT_PATH_REGEX =
   /\.(?:mp4|m4s|m4v|m4a|webm|ts|m3u8|mpd|aac|mp3|ogg|opus)$/i;
 
-function extractPathnameFast(rawUrl: string): string {
+const DIRECT_AV_OR_FONT_PATH_REGEX =
+  /\.(?:mp4|m4s|m4v|m4a|webm|m3u8|mpd|aac|mp3|ogg|opus|woff2?|ttf|otf)$/i;
+
+const SIGNED_CDN_PHOTO_PATH_REGEX = /\.(?:jpe?g|webp|avif|heic)$/i;
+
+function extractPathnameAndQueryFast(rawUrl: string): { pathname: string; search: string } {
   try {
-    return new URL(rawUrl).pathname;
+    const u = new URL(rawUrl);
+    return { pathname: u.pathname, search: u.search };
   } catch {
-    return rawUrl.split(/[?#]/)[0] || '';
+    const qIdx = rawUrl.indexOf('?');
+    const hIdx = rawUrl.indexOf('#');
+    const endPath = qIdx >= 0 ? qIdx : hIdx >= 0 ? hIdx : rawUrl.length;
+    const search =
+      qIdx >= 0 ? rawUrl.slice(qIdx, hIdx >= qIdx ? hIdx : rawUrl.length) : '';
+    return { pathname: rawUrl.slice(0, endPath), search };
   }
 }
 
 export function isStaticMediaOrFontAssetUrl(targetUrl: string): boolean {
-  return STATIC_MEDIA_OR_FONT_PATH_REGEX.test(extractPathnameFast(targetUrl));
+  return STATIC_MEDIA_OR_FONT_PATH_REGEX.test(extractPathnameAndQueryFast(targetUrl).pathname);
 }
 
 export function isStreamingMediaSegmentUrl(targetUrl: string): boolean {
-  return STREAMING_MEDIA_SEGMENT_PATH_REGEX.test(extractPathnameFast(targetUrl));
+  return STREAMING_MEDIA_SEGMENT_PATH_REGEX.test(extractPathnameAndQueryFast(targetUrl).pathname);
+}
+
+export function isBenignFirstPartyCdnMediaGet(targetUrl: string): boolean {
+  const { pathname, search } = extractPathnameAndQueryFast(targetUrl);
+  if (DIRECT_AV_OR_FONT_PATH_REGEX.test(pathname)) return true;
+  if (SIGNED_CDN_PHOTO_PATH_REGEX.test(pathname) && /&[^=&#]+=/.test(search)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -202,6 +222,9 @@ export function evaluateZeroPlaintextExfiltration(
       if (input.isRelayedOnlySecretRead && isStaticMediaOrFontAssetUrl(input.targetUrl)) {
         return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
       }
+      if (isBenignFirstPartyCdnMediaGet(input.targetUrl)) {
+        return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+      }
     }
     return {
       isSensitiveLeak: true,
@@ -218,6 +241,13 @@ export function evaluateZeroPlaintextExfiltration(
   // 3b. Delayed keylogger / page-exit flush: script harvested secret (.value or keystrokes) on this page
   //     and flushes cross-site during pagehide/visibilitychange (spares benign Web Vitals sendBeacon when password was untouched by JS!)
   if (input.isPageExitingWithPopulatedSecret) {
+    if (
+      input.payloadByteLength === 0 &&
+      ((input.hasValidatedByteRangeHeader && isStreamingMediaSegmentUrl(input.targetUrl)) ||
+        isBenignFirstPartyCdnMediaGet(input.targetUrl))
+    ) {
+      return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+    }
     return {
       isSensitiveLeak: true,
       isTokenLeak: false,

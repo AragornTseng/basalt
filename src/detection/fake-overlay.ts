@@ -39,7 +39,8 @@ const FAKE_UPDATE_BEHAVIOR_PATTERNS = [
 
 const COMMAND_EXEC_LURE_PATTERNS = [
   /(press|hold|按下|同時按).{0,14}(win(dows)?\s*\+\s*r|⊞\s*\+\s*r)/i,
-  /(ctrl\s*\+\s*v|貼上).{0,24}(enter|執行|驗證)/i,
+  /(?:執行視窗|run\s+dialog|win(?:dows)?\s*\+\s*r|command\s*\+\s*space|⌘\s*\+\s*space).{0,48}(?:ctrl\s*\+\s*v|cmd\s*\+\s*v|貼上|paste)/i,
+  /(?:ctrl|cmd|command|⌘)\s*\+\s*v.{0,20}(?:press\s+enter|hit\s+enter|按\s*enter|並按\s*enter).{0,28}(?:verify|human|robot|fix|驗證|機器人|修復)/i,
   /(verify you are human|i am not a robot|驗證您是人類|我不是機器人).{0,80}(win\s*\+\s*r|powershell|terminal|終端機|執行視窗|複製)/i,
   /(powershell|terminal|終端機).{0,40}(貼上|paste|執行|run).{0,40}(fix|修復|驗證|verify)/i
 ];

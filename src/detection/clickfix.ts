@@ -78,7 +78,8 @@ const HIGH_RISK_INTERPRETERS: Array<{ name: string; regex: RegExp; weight: numbe
   }
 ];
 
-const SAFE_DEV_CLI_PREFIX = /^\s*(npm|pnpm|yarn|npx|git|docker|kubectl|pip|pip3|uv|cargo|go|brew|apt|sudo\s+apt)\s+/i;
+const SAFE_DEV_CLI_PREFIX =
+  /^\s*(npm|pnpm|yarn|npx|bun|bunx|deno|git|gh|docker|kubectl|helm|terraform|pip|pip3|uv|conda|poetry|cargo|go|dotnet|composer|mvn|gradle|gcloud|aws|az|wrangler|vercel|supabase|brew|winget|choco|scoop|apt|sudo\s+apt|dnf|yum|pacman)\s+/i;
 const TRAILING_DECEPTIVE_COMMENT = /(#|REM\s+|::)\s*(i am not a robot|verify|human|fix|update|驗證|我不是機器人|確認)/i;
 const HIDDEN_WHITESPACE_PADDING = /\s{24,}/;
 const HAS_URL = /https?:\/\/[^\s'"]+/i;

@@ -5,7 +5,7 @@ import {
   LEGACY_SETTINGS_STORAGE_KEY,
   SETTINGS_STORAGE_KEY
 } from '../shared/constants';
-import { getRegistrableDomain, isDomainInList } from '../shared/domain';
+import { getRegistrableDomain, isDomainInList, isSameSite } from '../shared/domain';
 import { pick, resolveLocale } from '../shared/i18n';
 import { validateAndSanitizeSignal } from '../shared/sanitize';
 import type { BasaltSettings, MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../shared/types';
@@ -225,7 +225,12 @@ import { ShadowWarningBanner } from './shadow-banner';
     if (signal.type === 'FINGERPRINT_BURST') {
       tabHasFingerprintSignal = true;
     }
-    if (signal.type !== 'BLOB_OR_SCRIPT_DOWNLOAD' && signal.type !== 'TOKEN_EXFIL' && signal.actionTaken !== 'warned') {
+    if (
+      signal.type !== 'BLOB_OR_SCRIPT_DOWNLOAD' &&
+      signal.type !== 'FINGERPRINT_BURST' &&
+      signal.type !== 'TOKEN_EXFIL' &&
+      signal.actionTaken !== 'warned'
+    ) {
       tabRiskScore = Math.min(100, tabRiskScore + (signal.score || 20));
     }
     syncConfigToMainWorld();
@@ -388,6 +393,48 @@ import { ShadowWarningBanner } from './shadow-banner';
       return set;
     }
 
+    function isMidFadeTransitionOrAnimation(style: CSSStyleDeclaration): boolean {
+      const anim = (style.animationName || '').trim();
+      if (anim && anim !== 'none') return true;
+      const dur = (style.transitionDuration || '').trim();
+      if (dur && /[1-9]/.test(dur)) {
+        const prop = (style.transitionProperty || 'all').toLowerCase();
+        if (prop.includes('all') || prop.includes('opacity')) return true;
+      }
+      return false;
+    }
+
+    function hasCrossSiteClickjackTarget(el: HTMLElement): boolean {
+      if (el.tagName === 'A') {
+        const href = (el as HTMLAnchorElement).href || el.getAttribute('href') || '';
+        return Boolean(href && !isSameSite(location.href, href));
+      }
+      if (el.tagName === 'IFRAME') {
+        const src = (el as HTMLIFrameElement).src || el.getAttribute('src') || '';
+        return Boolean(src && !isSameSite(location.href, src));
+      }
+      const isSemanticModal =
+        isTopLayerModalOrPopover(el) ||
+        el.getAttribute('role') === 'dialog' ||
+        el.getAttribute('aria-modal') === 'true';
+      if (isSemanticModal) return false;
+
+      if (el.onclick) return true;
+      const targets = el.querySelectorAll('a[href], iframe[src]');
+      const limit = Math.min(targets.length, 12);
+      for (let i = 0; i < limit; i++) {
+        const node = targets[i];
+        const url =
+          node.tagName === 'A'
+            ? (node as HTMLAnchorElement).href
+            : (node as HTMLIFrameElement).src;
+        if (url && (url.startsWith('http://') || url.startsWith('https://')) && !isSameSite(location.href, url)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     function scanSuspiciousOverlays(): void {
       if (
         document.visibilityState === 'hidden' ||
@@ -430,7 +477,8 @@ import { ShadowWarningBanner } from './shadow-banner';
           opacity <= 0.08 &&
           areaRatio >= 0.3 &&
           style.pointerEvents !== 'none' &&
-          (el.tagName === 'A' || Boolean(el.querySelector('a, iframe')) || Boolean(el.onclick))
+          !isMidFadeTransitionOrAnimation(style) &&
+          hasCrossSiteClickjackTarget(el)
         ) {
           neutralizedElements.add(el);
           el.style.setProperty('pointer-events', 'none', 'important');
@@ -581,8 +629,8 @@ import { ShadowWarningBanner } from './shadow-banner';
           const now = Date.now();
           if (now - lastInteractionScanAt > 2500) {
             lastInteractionScanAt = now;
-            // Defer off the synchronous pointerdown dispatch path to keep Core Web Vitals INP at ~0ms!
-            window.requestAnimationFrame(() => scanSuspiciousOverlays());
+            // Defer via debounced idle scan so CSS fade-in transitions finish before inspection and INP stays ~0ms!
+            scheduleScan();
           }
         },
         { capture: true, passive: true }
