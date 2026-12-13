@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "Basalt"
+  },
+  "extShortName": {
+    "message": "Basalt"
+  },
+  "extDescription": {
+    "message": "Pure behavioral, zero-plaintext, RAM-only shield against fake updates, clipboard hijacks, pop-unders, and web skimmers."
+  },
+  "cmdOpenPopup": {
+    "message": "Open Basalt security popup"
+  }
+}

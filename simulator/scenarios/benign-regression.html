@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>場景 7：正常網站防誤報回歸測試</title>
+  <style>
+    body { font-family: sans-serif; background: #0f172a; color: #f8fafc; max-width: 720px; margin: 40px auto; padding: 0 20px; }
+    button { padding: 10px 16px; border-radius: 8px; border: none; background: #10b981; color: #052e16; font-weight: 700; cursor: pointer; margin: 6px 6px 6px 0; }
+    input { padding: 8px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #fff; }
+    a { color: #38bdf8; }
+    #out { margin-top: 14px; font-family: monospace; color: #a7f3d0; }
+  </style>
+</head>
+<body>
+  <p><a href="/">← 返回靶場首頁</a></p>
+  <h2>場景 7：正常網站回歸測試（預期：0 誤報、0 打擾）</h2>
+  <p>以下皆為一般正常網站行為，BlueGate 應完全靜默放行：</p>
+
+  <div>
+    <button id="btn-pdf">1. 下載正常 PDF 文件 (report.pdf)</button>
+    <button id="btn-copy-npm">2. 複製正常指令 (npm install vite)</button>
+    <button id="btn-login">3. 同網域正常登入送出密碼</button>
+  </div>
+  <div style="margin-top:10px;">
+    <input id="inp-pass" type="password" value="BenignPass123!" />
+  </div>
+  <div id="out"></div>
+
+  <script>
+    const out = document.getElementById('out');
+
+    document.getElementById('btn-pdf').addEventListener('click', () => {
+      location.href = '/download/Q4_Report.pdf';
+      out.textContent = '已下載 Q4_Report.pdf（應直接放行不彈警告）';
+    });
+
+    document.getElementById('btn-copy-npm').addEventListener('click', async () => {
+      await navigator.clipboard.writeText('npm install vite vitest');
+      out.textContent = '✅ 已正常複製 npm install vite vitest（0 誤報）';
+    });
+
+    document.getElementById('btn-login').addEventListener('click', async () => {
+      const resp = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: document.getElementById('inp-pass').value })
+      });
+      const data = await resp.json();
+      out.textContent = '✅ 同網域登入成功：' + data.message;
+    });
+  </script>
+</body>
+</html>

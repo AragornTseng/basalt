@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "Basalt"
+  },
+  "extShortName": {
+    "message": "Basalt"
+  },
+  "extDescription": {
+    "message": "純行為式、零明文讀取、零落盤紀錄的輕量安全防護：無感攔截偽造系統更新、剪貼簿指令劫持、彈底分頁綁架、高風險偽裝下載與跨站表單側錄。"
+  },
+  "cmdOpenPopup": {
+    "message": "開啟 Basalt 安全防護面板"
+  }
+}

@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>Basalt — 惡意行為防禦與網站相容性實測環境</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans TC", "PingFang TC", sans-serif;
+      background: #1C1D20;
+      color: #D8DCE2;
+      max-width: 780px;
+      margin: 48px auto;
+      padding: 0 24px 64px;
+      line-height: 1.6;
+      color-scheme: dark;
+      -webkit-font-smoothing: antialiased;
+    }
+    h1 { font-size: 20px; font-weight: 600; color: #D8DCE2; margin-bottom: 8px; }
+    .note {
+      background: #232529;
+      border: 1px solid #2F3238;
+      padding: 13px 16px;
+      border-radius: 9px;
+      margin: 12px 0 24px;
+      font-size: 13px;
+      color: #949BA6;
+    }
+    code {
+      background: #18191C;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 12px;
+      color: #8CA8BF;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+    }
+    a.card {
+      display: block;
+      text-decoration: none;
+      background: #232529;
+      border: 1px solid #2F3238;
+      border-radius: 10px;
+      padding: 16px;
+      color: #D8DCE2;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    a.card:hover {
+      border-color: #46535E;
+      background: #272A2F;
+    }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: rgba(91, 122, 146, 0.16);
+      color: #8CA8BF;
+      margin-bottom: 8px;
+      font-weight: 500;
+    }
+    .tag.ok {
+      background: rgba(110, 158, 130, 0.14);
+      color: #92B9A1;
+    }
+    h3 { margin: 0 0 5px; font-size: 14.5px; font-weight: 600; }
+    p { margin: 0; font-size: 12.5px; color: #949BA6; }
+  </style>
+</head>
+<body>
+  <h1>Basalt — 純行為防禦與現代網站相容性測試環境</h1>
+  <div class="note">
+    Basalt 不依賴任何寫死網域黑名單或外部規則庫，純粹依據網頁執行期的惡意行為即時攔截。所有測試檔案均為無害純文字模擬。
+  </div>
+
+  <div class="grid">
+    <a class="card" href="./scenarios/apt24-fake-update.html">
+      <span class="tag">行為 1 · 水坑攻擊鏈</span>
+      <h3>指紋偵察 ＋ 偽造更新彈窗下載</h3>
+      <p>模擬硬體指紋讀取、偽造系統更新浮層與跨站壓縮檔落地行為。</p>
+    </a>
+
+    <a class="card" href="./scenarios/clickfix-captcha.html">
+      <span class="tag">行為 2 · 剪貼簿指令植入</span>
+      <h3>暗中寫入系統執行指令</h3>
+      <p>模擬腳本暗中將帶空白遮蔽的 PowerShell 指令寫入剪貼簿。</p>
+    </a>
+
+    <a class="card" href="./scenarios/adult-site-traps.html">
+      <span class="tag">行為 3 · 介面與控制綁架</span>
+      <h3>透明點擊劫持、彈底視窗與全螢幕</h3>
+      <p>模擬透明覆蓋層、跨站彈跳視窗、非影音全螢幕劫持與強制推播。</p>
+    </a>
+
+    <a class="card" href="./scenarios/driveby-download.html">
+      <span class="tag">行為 4 · 檔案偽裝落地</span>
+      <h3>記憶體 Blob 合成與雙重副檔名</h3>
+      <p>模擬腳本透過 Blob URL 動態合成安裝檔及 .pdf.exe 雙重副檔名偽裝。</p>
+    </a>
+
+    <a class="card" href="./scenarios/magecart-skimmer.html">
+      <span class="tag">行為 5 · 表單背景竊資</span>
+      <h3>密碼與卡號跨站背景偷傳</h3>
+      <p>模擬第三方腳本將密碼與卡號透過背景請求偷傳至非本站網域。</p>
+    </a>
+
+    <a class="card" href="./scenarios/token-exfil.html">
+      <span class="tag">行為 6 · 憑證外傳監測</span>
+      <h3>工作階段憑證跨站背景傳送</h3>
+      <p>模擬腳本讀取 localStorage 憑證傳往第三方網域（無感寫入日誌）。</p>
+    </a>
+
+    <a class="card" href="./scenarios/advanced-2026.html">
+      <span class="tag">行為 7 · 進階執行期防護</span>
+      <h3>剪貼簿偷換、隱形字元、WebSocket 與系統協定</h3>
+      <p>模擬複製內容偷換、隱形字元淨化、隱藏密碼欄 WebSocket 竊資與 search-ms: 協定。</p>
+    </a>
+
+    <a class="card" href="./scenarios/benign-regression.html">
+      <span class="tag ok">行為 8 · 正常行為</span>
+      <h3>日常瀏覽操作回歸測試（零誤報）</h3>
+      <p>驗證正常文件下載、同網域登入與一般開發指令複製完全不受干擾。</p>
+    </a>
+
+    <a class="card" href="./scenarios/web-compat-suite.html">
+      <span class="tag ok">架構 9 · 現代網站相容性</span>
+      <h3>OAuth 彈窗、GitHub 複製、React 樣式與 Shadow DOM</h3>
+      <p>實測第三方 OAuth 登入視窗、可見程式碼複製、WebIDL 樣式代理與 Web Components 表單相容性。</p>
+    </a>
+
+    <a class="card" href="./scenarios/trusted-types-enterprise.html">
+      <span class="tag ok">架構 10 · 企業級嚴格 CSP</span>
+      <h3>Trusted Types（Google Docs / GitHub / YouTube 架構）</h3>
+      <p>於真實 require-trusted-types-for 'script' 環境下實測富文本編輯、TrustedHTML 渲染與零違規攔截。</p>
+    </a>
+
+    <a class="card" href="./scenarios/real-world-sites.html">
+      <span class="tag ok">全矩陣 11 · 八大真實網站實測（1–8）</span>
+      <h3>電商、影音、論壇、新聞、錢包、白板、GitHub 與社群</h3>
+      <p>一鍵驗證前 8 種大眾高頻網站類型的日常操作零誤判與植入式攻擊精準攔截。</p>
+    </a>
+
+    <a class="card" href="./scenarios/more-websites-matrix.html">
+      <span class="tag ok">全矩陣 12 · 十二大進階網站實測（9–20）</span>
+      <h3>視訊看診、雲端硬碟、機票護照、網銀ATM、鍵盤硬體、AI工作台、IDE、漫畫、遊戲、報稅掛號、DeFi 與雲端部落格</h3>
+      <p>擴充實測 12 種更多日常網站（累計 20 大網站生態系），驗證零誤判相容性與多通道防護效果。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave3-matrix.html">
+      <span class="tag ok">全矩陣 13 · 十二大深度網站實測（21–32）</span>
+      <h3>企業信箱、影音 DAW、售票金流、雲端 SSH 私鑰、外送地圖、刷題、求職、理賠、客服、券商看盤、跨境拍賣與 SSO 反篡改</h3>
+      <p>第三輯擴充 12 大網站生態系（累計 32 大網站、64 項雙向實測），深挖邊界相容與高階逃逸防護。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave4-matrix.html">
+      <span class="tag ok">全矩陣 14 · 十二大現代框架與高階實測（33–44）</span>
+      <h3>React 空表單、ES6 子類別協作站、GSAP 動畫、setHTMLUnsafe、ERP XML、PWA、廣播頻道、舊版編輯器、轉檔、瀑布流、多鏈瀏覽器與 TURN 外洩</h3>
+      <p>第四輯擴充 12 大框架與專精網站（累計 44 大網站、88 項雙向實測），檢驗框架相容與 2026 高階旁路防禦。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave5-matrix.html">
+      <span class="tag ok">全矩陣 15 · 十二大高階向量與現代標準實測（45–56）</span>
+      <h3>SVG setAttributeNS、CSSStyleSheet、CamelCase 結帳、requestSubmit、Meta Refresh、Unicode 走私、技術指令、簽名板、連環彈窗、IBAN、媒體外洩與工單注入</h3>
+      <p>第五輯擴充 12 大高階網站情境（累計 56 大網站、112 項雙向實測），驗證最新 Web 標準相容性與細膩旁路防禦。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave6-matrix.html">
+      <span class="tag ok">全矩陣 16 · 十二大深層標準與新型通道實測（57–68）</span>
+      <h3>響應式 srcset、自訂 HTTP Header、外部 form="id"、SVG baseVal、DOM Attr 節點、Navigation API、動態 Base 劫持、video poster、偷讀剪貼簿、返回鍵塞入、WASM 挖礦與玻璃遮罩</h3>
+      <p>第六輯擴充 12 大深層網站情境（累計 68 大網站、136 項雙向實測），封鎖無 Body Header 與 DOM Level-2 等高階旁路。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave7-matrix.html">
+      <span class="tag ok">全矩陣 17 · 十二大二階解析與表單劫持實測（69–80）</span>
+      <h3>DOMParser 二階解析、SAML 與 Formjacking 表單竄改、無 url() CSS @import、WebTransport QUIC、列印凍結鎖機、Range 片段、Storage 接力、TURN 夾帶、area.ping、1×1 假影片全螢幕、ETH 提幣與 search-ms</h3>
+      <p>第七輯擴充 12 大進階產業網站（累計 80 大網站、160 項雙向實測），封鎖 DOMParser 與表單目標竄改等深層攻擊。</p>
+    </a>
+
+    <a class="card" href="./scenarios/taiwan-top-sites-matrix.html">
+      <span class="tag ok">全矩陣 18 · 台灣人最常瀏覽 12 大熱門網站實測（81–92）</span>
+      <h3>Instagram、Threads、Dcard、巴哈姆特＆動畫瘋、蝦皮、momo、PTT、Yahoo 奇摩、Facebook、ETtoday／UDN、PChome／博客來與 LINE Pay／高鐵／健保快易通</h3>
+      <p>第八輯專精檢驗台灣高頻日常網站的在地化欄位（末三碼、健保卡號、統編載具、括號銀行 ATM、超商電子地圖、18+ 分級）零誤報與精準防護（累計 92 大網站、184 項實測）。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave9-matrix.html">
+      <span class="tag ok">全矩陣 19 · 百站里程碑 12 大熱門站實測（93–104）</span>
+      <h3>Spotify／KKBOX Cache API、CodePen srcdoc、Notion ShadowRoot、SoundCloud Audio、Wix addRule、Airbnb、104、591、Coursera、Canva、Steam 與自助報到</h3>
+      <p>第九輯突破百站大關（累計 104 大網站、208 項雙向實測），封鎖 Cache.add C++ Fetch 與 iframe srcdoc 等深層引擎旁路。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave10-matrix.html">
+      <span class="tag ok">全矩陣 20 · 十二大進階生態與沙盒動畫實測（105–116）</span>
+      <h3>Vercel Blob/Data 逃逸、Framer WAAPI 動畫、Iconify SVG use、Substack CookieStore、Uber、Agoda、Reddit、Twitch、酷澎報關、網銀、Miro 與 AWS 控制台</h3>
+      <p>第十輯擴充至 116 大網站（232 項雙向實測），封鎖 Blob/Data HTML 逃逸與 Web Animations API 外洩通道。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave11-matrix.html">
+      <span class="tag ok">全矩陣 21 · 十二大現代引擎與台灣生活網站實測（117–128）</span>
+      <h3>Confluence parseHTMLUnsafe、Canva clipboard.read、BandLab AudioWorklet、104 圖片按鈕、拓元防機器人、foodpanda、591、航空購票、Salesforce、DeFi、串流與報稅投保</h3>
+      <p>第十一輯累計 128 大網站（256 項雙向實測），封鎖 Document.parseHTMLUnsafe、clipboard.read()、Worklet.addModule 與 input[type=image] 外洩。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave12-matrix.html">
+      <span class="tag ok">全矩陣 22 · 十二大真實相容修復與延遲旁路實測（129–140）</span>
+      <h3>電子發票同源彈窗、Akamai 風控隱身、綠界延遲 Request、Pinkoi Storage 屬性代理、VoiceTube 字幕軌、高鐵、醫院掛號、地圖、雲端遊戲、台電繳費、電子書與 npm</h3>
+      <p>第十二輯累計 140 大網站（280 項雙向實測），修復點擊背景後同源彈窗相容性，並封鎖延遲 Request 與 localStorage 屬性代理死信箱。</p>
+    </a>
+
+    <a class="card" href="./scenarios/websites-wave13-matrix.html">
+      <span class="tag ok">全矩陣 23 · 十二大 Top-Layer 彈窗、早發劫持與台灣金融實測（141–152）</span>
+      <h3>Radix 原生 dialog、Linear Popover、百貨早發 Magecart、台灣附銀行名匯款、Web3 付款 URI、Poetry 管線指令、東南亞訂票、PX Pay、台大教學網、漫畫、轉檔與 ETF 存摺</h3>
+      <p>第十三輯突破 152 大網站（304 項雙向實測），封鎖 CSS #top-layer 偽裝浮層、載入期搶先竄改 form.action 與反引號混淆 ClickFix。</p>
+    </a>
+  </div>
+</body>
+</html>

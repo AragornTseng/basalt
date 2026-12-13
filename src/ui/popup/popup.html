@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Basalt</title>
+  <style>
+    :root {
+      --bg: #1C1D20;
+      --surface: #232529;
+      --surface-subtle: #1E2024;
+      --surface-hover: #2A2D32;
+      --border: #2F3238;
+      --border-soft: #292C31;
+      --text: #D8DCE2;
+      --text-secondary: #949BA6;
+      --text-muted: #6E7480;
+      --accent: #5B7A92;
+      --dot-safe: #6E9E82;
+      --dot-warn: #B89458;
+      --dot-caution: #B57474;
+      --dot-trust: #7393AB;
+      --dot-neutral: #6E7480;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      width: 332px;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans TC", "PingFang TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      color-scheme: dark;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button:focus-visible,
+    input:focus-visible + .slider {
+      outline: 2px solid #7D9BB3;
+      outline-offset: 2px;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding: 0 2px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text);
+    }
+
+    .brand svg {
+      width: 18px;
+      height: 18px;
+      color: #84A3BC;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .toggle-btn,
+    .lang-btn,
+    .snooze-btn,
+    .pill-btn {
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .toggle-btn:hover,
+    .lang-btn:hover,
+    .snooze-btn:hover,
+    .pill-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .toggle-btn.off {
+      color: #C99090;
+      background: rgba(181, 116, 116, 0.14);
+      border-color: rgba(181, 116, 116, 0.25);
+    }
+
+    .onboarding-card {
+      display: none;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 13px;
+      margin-bottom: 10px;
+    }
+
+    .onboarding-card.show {
+      display: block;
+    }
+
+    .onboarding-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .onboarding-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #92B9A1;
+    }
+
+    .onboarding-desc {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 10px;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--dot-safe);
+      flex-shrink: 0;
+    }
+
+    .dot.warn { background: var(--dot-warn); }
+    .dot.danger { background: var(--dot-caution); }
+    .dot.trusted { background: var(--dot-trust); }
+    .dot.internal { background: var(--dot-neutral); }
+
+    .status-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .domain {
+      font-size: 12px;
+      color: var(--text-muted);
+      word-break: break-all;
+      padding-left: 16px;
+    }
+
+    .risk-line {
+      margin-top: 6px;
+      padding-left: 16px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .site-controls {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0 14px;
+      margin-bottom: 10px;
+    }
+
+    .control-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 0;
+      font-size: 12.5px;
+      color: var(--text);
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .control-row:last-child {
+      border-bottom: none;
+    }
+
+    .pill-btn.active {
+      background: rgba(115, 147, 171, 0.16);
+      border-color: rgba(115, 147, 171, 0.35);
+      color: #A5C0D6;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 34px;
+      height: 19px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      inset: 0;
+      background-color: #363940;
+      border-radius: 999px;
+      transition: background-color 0.18s ease;
+    }
+
+    .slider::before {
+      position: absolute;
+      content: "";
+      height: 15px;
+      width: 15px;
+      left: 2px;
+      bottom: 2px;
+      background-color: #B6BCC6;
+      border-radius: 50%;
+      transition: transform 0.18s ease, background-color 0.18s ease;
+    }
+
+    .switch input:checked + .slider {
+      background-color: var(--accent);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(15px);
+      background-color: #EDF0F4;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 10px;
+    }
+
+    .stat {
+      padding: 10px 6px;
+      text-align: center;
+      border-right: 1px solid var(--border-soft);
+    }
+
+    .stat:last-child {
+      border-right: none;
+    }
+
+    .stat-num {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .stat-lbl {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .signals {
+      max-height: 116px;
+      overflow-y: auto;
+      margin-bottom: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sig {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      transition: background-color 0.15s ease;
+    }
+
+    .sig:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .sig-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sig-tag {
+      flex-shrink: 0;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(115, 147, 171, 0.14);
+      color: #9BB6CC;
+    }
+
+    .sig-tag.high {
+      background: rgba(181, 116, 116, 0.15);
+      color: #C99090;
+    }
+
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px 0;
+    }
+
+    .privacy {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .link-btn {
+      background: none;
+      border: none;
+      color: #84A3BC;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .link-btn:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <!-- Rear tall basalt prism -->
+        <polygon points="12,2.1 15.3,4.0 12,5.9 8.7,4.0" fill="currentColor" fill-opacity="0.96" />
+        <polygon points="8.7,4.0 12,5.9 12,8.4 8.7,6.5" fill="currentColor" fill-opacity="0.62" />
+        <polygon points="12,5.9 15.3,4.0 15.3,6.9 12,8.4" fill="currentColor" fill-opacity="0.40" />
+        <!-- Left shoulder basalt prism -->
+        <polygon points="7.5,5.6 10.8,7.5 7.5,9.4 4.2,7.5" fill="currentColor" fill-opacity="0.92" />
+        <polygon points="4.2,7.5 7.5,9.4 7.5,17.4 4.2,15.5" fill="currentColor" fill-opacity="0.62" />
+        <polygon points="7.5,9.4 10.8,7.5 10.8,9.9 7.8,11.6 7.8,17.3 7.5,17.4" fill="currentColor" fill-opacity="0.38" />
+        <!-- Right shoulder basalt prism -->
+        <polygon points="16.5,6.3 19.8,8.2 16.5,10.1 13.2,8.2" fill="currentColor" fill-opacity="0.88" />
+        <polygon points="13.2,8.2 16.5,10.1 16.5,17.4 16.2,17.3 16.2,11.6 13.2,9.9" fill="currentColor" fill-opacity="0.58" />
+        <polygon points="16.5,10.1 19.8,8.2 19.8,15.5 16.5,17.4" fill="currentColor" fill-opacity="0.36" />
+        <!-- Front keystone basalt prism -->
+        <polygon points="12,9.3 15.4,11.2 12,13.2 8.6,11.2" fill="currentColor" fill-opacity="0.96" />
+        <polygon points="8.6,11.2 12,13.2 12,21.7 8.6,19.7" fill="currentColor" fill-opacity="0.66" />
+        <polygon points="12,13.2 15.4,11.2 15.4,19.7 12,21.7" fill="currentColor" fill-opacity="0.42" />
+      </svg>
+      <span id="brand-name">Basalt</span>
+    </div>
+    <div class="header-actions">
+      <button id="btn-lang-toggle" class="lang-btn" type="button">EN</button>
+      <button id="btn-global-toggle" class="toggle-btn" type="button">運作中</button>
+    </div>
+  </div>
+
+  <div id="onboarding-card" class="onboarding-card">
+    <div class="onboarding-top">
+      <span id="onboarding-title" class="onboarding-title">無感純行為防護已就緒</span>
+      <button id="btn-onboarding-dismiss" class="pill-btn" type="button">知道了</button>
+    </div>
+    <p id="onboarding-desc" class="onboarding-desc"></p>
+  </div>
+
+  <div class="card">
+    <div class="status-row">
+      <div class="status-left">
+        <span id="status-dot" class="dot"></span>
+        <div id="status-title" class="status-title">讀取中</div>
+      </div>
+      <button id="btn-snooze-15m" class="snooze-btn" type="button">暫停 15 分鐘</button>
+    </div>
+    <div id="site-domain" class="domain">-</div>
+    <div id="risk-line" class="risk-line"></div>
+  </div>
+
+  <div id="site-controls" class="site-controls">
+    <div id="tab-once-row" class="control-row">
+      <span id="label-tab-once">本次分頁暫時放行</span>
+      <button id="btn-tab-once" class="pill-btn" type="button">本次分頁暫時放行</button>
+    </div>
+    <div id="trust-row" class="control-row">
+      <span id="label-trust">永久信任這個網站</span>
+      <label class="switch">
+        <input id="chk-trust" type="checkbox" role="switch" aria-labelledby="label-trust" />
+        <span class="slider"></span>
+      </label>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <div id="stat-blocked" class="stat-num">0</div>
+      <div id="lbl-stat-blocked" class="stat-lbl">今日攔截</div>
+    </div>
+    <div class="stat">
+      <div id="stat-paused" class="stat-num">0</div>
+      <div id="lbl-stat-paused" class="stat-lbl">下載確認</div>
+    </div>
+    <div class="stat">
+      <div id="stat-warned" class="stat-num">0</div>
+      <div id="lbl-stat-warned" class="stat-lbl">異常提醒</div>
+    </div>
+  </div>
+
+  <div id="signals-list" class="signals"></div>
+
+  <div class="footer">
+    <span id="label-privacy" class="privacy">本地運算 · 零資料回傳</span>
+    <button id="btn-options" class="link-btn" type="button">設定與紀錄</button>
+  </div>
+
+  <script type="module" src="./popup.ts"></script>
+</body>
+</html>

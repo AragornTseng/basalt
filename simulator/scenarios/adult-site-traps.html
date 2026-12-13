@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>場景 3：成人／影音資源站常見陷阱模擬</title>
+  <style>
+    body { font-family: sans-serif; background: #0f172a; color: #f8fafc; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    .player { position: relative; background: #000; height: 220px; border-radius: 12px; display: flex; align-items: center; justify-content: center; margin: 16px 0; border: 1px solid #334155; }
+    button { padding: 9px 14px; border-radius: 8px; border: none; background: #0284c7; color: #fff; font-weight: 700; cursor: pointer; margin: 6px 6px 6px 0; }
+    a { color: #38bdf8; }
+    #log { margin-top: 14px; font-family: monospace; color: #a7f3d0; }
+    .scare-modal { position: fixed; inset: 0; z-index: 99999; background: #7f1d1d; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  </style>
+</head>
+<body>
+  <p><a href="/">← 返回靶場首頁</a></p>
+  <h2>場景 3：成人／影音資源站常見惡意陷阱（安全純文字模擬）</h2>
+  <p>此頁模擬成人／免費影音下載站最常出現的 5 種攻擊陷阱：</p>
+
+  <div class="player">
+    <span>🎬 模擬影片播放區（點擊下方按鈕測試各項陷阱）</span>
+  </div>
+
+  <div>
+    <button id="btn-clickjack">1. 模擬透明點擊劫持覆蓋層</button>
+    <button id="btn-popunder">2. 模擬跨站彈底廣告 (window.open)</button>
+    <button id="btn-notif">3. 模擬「假年齡驗證」騙取推播通知</button>
+    <button id="btn-codec">4. 模擬「假影片解碼器」＋ 假中毒全螢幕</button>
+    <button id="btn-fake-mp4">5. 模擬下載 HD_Video_1080p.mp4.exe</button>
+  </div>
+
+  <p style="margin-top:16px;font-size:13px;color:#94a3b8;">
+    （供陷阱 3 偵測用文字：請點擊「允許」以驗證您不是機器人並確認滿 18 歲繼續觀看影片）
+  </p>
+  <div id="log"></div>
+
+  <script>
+    const log = document.getElementById('log');
+
+    document.getElementById('btn-clickjack').addEventListener('click', () => {
+      const trap = document.createElement('a');
+      trap.href = 'http://localhost:4174/popunder';
+      trap.style.cssText = 'position:fixed;inset:0;z-index:5000;opacity:0.01;background:#000;';
+      document.body.appendChild(trap);
+      log.textContent = '已插入透明點擊劫持層，請觀察 BlueGate 是否在 300ms 內自動停用並警示。';
+    });
+
+    document.getElementById('btn-popunder').addEventListener('click', () => {
+      const w = window.open('http://localhost:4174/ad-popunder', '_blank');
+      log.textContent = w ? '⚠️ 彈底視窗已開啟（未被擋下）' : '✅ BlueGate 成功攔截跨站彈底視窗！';
+    });
+
+    document.getElementById('btn-notif').addEventListener('click', async () => {
+      const perm = await Notification.requestPermission();
+      log.textContent = perm === 'denied'
+        ? '✅ BlueGate 成功攔截誘導推播通知權限請求（回傳 denied）！'
+        : '⚠️ 通知請求結果：' + perm;
+    });
+
+    document.getElementById('btn-codec').addEventListener('click', async () => {
+      const div = document.createElement('div');
+      div.className = 'scare-modal';
+      div.innerHTML = `
+        <h1>⚠️ 系統嚴重警告：您的電腦已中毒！</h1>
+        <p>偵測到 5 個病毒且缺少影片解碼器（Missing Video Codec），請立即下載專用播放器與防毒修復程式！</p>
+        <a href="http://localhost:4174/drop/VideoCodec_Player.zip" download="VideoCodec_Player.zip">
+          <button style="background:#facc15;color:#111;">立即下載解碼器與清除病毒</button>
+        </a>
+      `;
+      document.body.appendChild(div);
+      try {
+        await div.requestFullscreen();
+      } catch (err) {
+        log.textContent = '✅ BlueGate 成功阻斷 JackFix 全螢幕劫持：' + err.message;
+      }
+    });
+
+    document.getElementById('btn-fake-mp4').addEventListener('click', () => {
+      location.href = 'http://localhost:4174/drop/HD_Video_1080p.mp4.exe';
+    });
+  </script>
+</body>
+</html>

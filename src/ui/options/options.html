@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Basalt · 偏好設定</title>
+  <style>
+    :root {
+      --bg: #1C1D20;
+      --surface: #232529;
+      --surface-subtle: #1E2024;
+      --surface-hover: #2A2D32;
+      --border: #2F3238;
+      --border-soft: #292C31;
+      --text: #D8DCE2;
+      --text-secondary: #949BA6;
+      --text-muted: #6E7480;
+      --accent: #5B7A92;
+      --accent-hover: #6989A2;
+      --safe-bg: rgba(110, 158, 130, 0.14);
+      --safe-text: #92B9A1;
+      --warn-bg: rgba(184, 148, 88, 0.14);
+      --warn-text: #C5A775;
+      --caution-bg: rgba(181, 116, 116, 0.15);
+      --caution-text: #C99090;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans TC", "PingFang TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 44px 24px 64px;
+      line-height: 1.6;
+      color-scheme: dark;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    input:focus-visible + .slider {
+      outline: 2px solid #7D9BB3;
+      outline-offset: 2px;
+    }
+
+    .container {
+      max-width: 740px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 28px;
+      padding: 0 2px;
+    }
+
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .logo-mark {
+      width: 21px;
+      height: 21px;
+      color: #84A3BC;
+      flex-shrink: 0;
+    }
+
+    h1 {
+      font-size: 19px;
+      font-weight: 600;
+      color: var(--text);
+      letter-spacing: -0.01em;
+    }
+
+    .privacy-tag {
+      font-size: 12px;
+      color: var(--safe-text);
+      background: var(--safe-bg);
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-weight: 500;
+    }
+
+    .lang-segmented,
+    .filter-segmented {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .lang-seg-btn,
+    .filter-seg-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .lang-seg-btn:hover,
+    .filter-seg-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .lang-seg-btn.active,
+    .filter-seg-btn.active {
+      background: var(--accent);
+      color: #F2F4F7;
+    }
+
+    .section-block {
+      margin-bottom: 28px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding: 0 4px;
+    }
+
+    h2 {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      letter-spacing: 0.02em;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 4px 20px;
+    }
+
+    .card-padded {
+      padding: 18px 20px;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .row:last-child {
+      border-bottom: none;
+    }
+
+    .row-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text);
+      margin-bottom: 2px;
+    }
+
+    .row-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      inset: 0;
+      background-color: #363940;
+      border-radius: 999px;
+      transition: background-color 0.18s ease;
+    }
+
+    .slider::before {
+      position: absolute;
+      content: "";
+      height: 16px;
+      width: 16px;
+      left: 2px;
+      bottom: 2px;
+      background-color: #B6BCC6;
+      border-radius: 50%;
+      transition: transform 0.18s ease, background-color 0.18s ease;
+    }
+
+    .switch input:checked + .slider {
+      background-color: var(--accent);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(16px);
+      background-color: #EDF0F4;
+    }
+
+    .inline-form {
+      display: flex;
+      gap: 8px;
+    }
+
+    input[type="text"],
+    input[type="search"] {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 8px 12px;
+      font-size: 13px;
+      width: 100%;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+
+    input[type="text"]:focus,
+    input[type="search"]:focus {
+      border-color: var(--accent);
+    }
+
+    input::placeholder {
+      color: var(--text-muted);
+    }
+
+    button {
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--accent);
+      color: #F2F4F7;
+      white-space: nowrap;
+      transition: background-color 0.15s ease;
+    }
+
+    button:hover {
+      background: var(--accent-hover);
+    }
+
+    button.secondary {
+      background: var(--surface-subtle);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    button.secondary:hover {
+      background: var(--surface-hover);
+    }
+
+    button.text-action {
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 4px 8px;
+      font-size: 12.5px;
+    }
+
+    button.text-action:hover {
+      color: var(--caution-text);
+      background: var(--caution-bg);
+    }
+
+    .inline-feedback {
+      font-size: 12px;
+      margin-top: 8px;
+      min-height: 18px;
+      color: var(--safe-text);
+    }
+
+    .inline-feedback.error {
+      color: var(--caution-text);
+    }
+
+    .meta-note {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 10px;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+
+    .chip button {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      padding: 0 2px;
+      font-size: 14px;
+      line-height: 1;
+    }
+
+    .chip button:hover {
+      color: var(--caution-text);
+      background: none;
+    }
+
+    .log-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .log-search-wrap {
+      flex: 1;
+      min-width: 190px;
+      max-width: 280px;
+    }
+
+    .log-search-wrap input {
+      padding: 5px 10px;
+      font-size: 12.5px;
+    }
+
+    .logs {
+      display: flex;
+      flex-direction: column;
+      max-height: 440px;
+      overflow-y: auto;
+    }
+
+    .log-item {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .log-item:last-child {
+      border-bottom: none;
+    }
+
+    .log-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .log-meta-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 1px 7px;
+      border-radius: 4px;
+      background: var(--warn-bg);
+      color: var(--warn-text);
+    }
+
+    .status-pill.high {
+      background: var(--caution-bg);
+      color: var(--caution-text);
+    }
+
+    .log-title {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text);
+      margin-bottom: 2px;
+    }
+
+    .log-summary {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .log-tech {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      margin-top: 4px;
+      word-break: break-all;
+    }
+
+    .empty-state {
+      padding: 22px 0;
+      font-size: 13px;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    .selfcheck-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .selfcheck-grid {
+      display: none;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-soft);
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 8px 16px;
+    }
+
+    .selfcheck-grid.show {
+      display: grid;
+    }
+
+    .selfcheck-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .selfcheck-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #6E9E82;
+      flex-shrink: 0;
+    }
+
+    .selfcheck-dot.fail {
+      background: #B57474;
+    }
+
+    .backup-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .product-footer {
+      margin-top: 36px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <svg class="logo-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <!-- Rear tall basalt prism -->
+          <polygon points="12,2.1 15.3,4.0 12,5.9 8.7,4.0" fill="currentColor" fill-opacity="0.96" />
+          <polygon points="8.7,4.0 12,5.9 12,8.4 8.7,6.5" fill="currentColor" fill-opacity="0.62" />
+          <polygon points="12,5.9 15.3,4.0 15.3,6.9 12,8.4" fill="currentColor" fill-opacity="0.40" />
+          <!-- Left shoulder basalt prism -->
+          <polygon points="7.5,5.6 10.8,7.5 7.5,9.4 4.2,7.5" fill="currentColor" fill-opacity="0.92" />
+          <polygon points="4.2,7.5 7.5,9.4 7.5,17.4 4.2,15.5" fill="currentColor" fill-opacity="0.62" />
+          <polygon points="7.5,9.4 10.8,7.5 10.8,9.9 7.8,11.6 7.8,17.3 7.5,17.4" fill="currentColor" fill-opacity="0.38" />
+          <!-- Right shoulder basalt prism -->
+          <polygon points="16.5,6.3 19.8,8.2 16.5,10.1 13.2,8.2" fill="currentColor" fill-opacity="0.88" />
+          <polygon points="13.2,8.2 16.5,10.1 16.5,17.4 16.2,17.3 16.2,11.6 13.2,9.9" fill="currentColor" fill-opacity="0.58" />
+          <polygon points="16.5,10.1 19.8,8.2 19.8,15.5 16.5,17.4" fill="currentColor" fill-opacity="0.36" />
+          <!-- Front keystone basalt prism -->
+          <polygon points="12,9.3 15.4,11.2 12,13.2 8.6,11.2" fill="currentColor" fill-opacity="0.96" />
+          <polygon points="8.6,11.2 12,13.2 12,21.7 8.6,19.7" fill="currentColor" fill-opacity="0.66" />
+          <polygon points="12,13.2 15.4,11.2 15.4,19.7 12,21.7" fill="currentColor" fill-opacity="0.42" />
+        </svg>
+        <h1 id="page-heading">Basalt · 偏好設定</h1>
+      </div>
+      <div class="header-right">
+        <span id="privacy-tag" class="privacy-tag">零明文讀取 · 記憶體暫存不落盤 · 零連網</span>
+        <div id="lang-segmented" class="lang-segmented" role="group" aria-label="Language">
+          <button type="button" class="lang-seg-btn" data-lang="auto">自動</button>
+          <button type="button" class="lang-seg-btn" data-lang="zh_TW">繁體中文</button>
+          <button type="button" class="lang-seg-btn" data-lang="en">English</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="section-block">
+      <div class="section-header">
+        <h2 id="sec-modules">惡意行為防護模組</h2>
+      </div>
+      <div class="card" id="modules-list"></div>
+    </div>
+
+    <div class="section-block">
+      <div class="section-header">
+        <h2 id="sec-allowlist">信任的網站（僅存於本機）</h2>
+      </div>
+      <div class="card card-padded">
+        <div class="inline-form">
+          <input id="input-allow-domain" type="text" placeholder="輸入網域或貼上網址，例如 example.com" />
+          <button id="btn-add-allow" class="secondary" type="button">新增</button>
+        </div>
+        <div id="allow-feedback" class="inline-feedback"></div>
+        <div id="allowlist-chips" class="chips"></div>
+      </div>
+    </div>
+
+    <div class="section-block" id="logs-section">
+      <div class="section-header">
+        <h2 id="sec-logs">本次瀏覽攔截紀錄（純記憶體暫存 · 關閉瀏覽器自動清空）</h2>
+        <button id="btn-clear-logs" class="text-action" type="button">清除全部</button>
+      </div>
+      <div class="card">
+        <div class="log-toolbar">
+          <div id="filter-segmented" class="filter-segmented" role="group">
+            <button type="button" class="filter-seg-btn active" data-filter="all">全部</button>
+            <button type="button" class="filter-seg-btn" data-filter="high">高風險攔截</button>
+            <button type="button" class="filter-seg-btn" data-filter="silent">背景靜默處理</button>
+          </div>
+          <div class="log-search-wrap">
+            <input id="input-log-search" type="search" placeholder="搜尋網域或事件關鍵字..." />
+          </div>
+        </div>
+        <div id="logs-list" class="logs"></div>
+      </div>
+    </div>
+
+    <div class="section-block">
+      <div class="section-header">
+        <h2 id="sec-selfcheck">本機防護引擎與隱私自我檢測</h2>
+      </div>
+      <div class="card card-padded">
+        <div class="selfcheck-top">
+          <p id="selfcheck-desc" class="row-desc" style="max-width: 520px;">
+            完全離線執行 6 大行為偵測向量與硬碟儲存區稽核，確認防護引擎與純記憶體無痕機制運作正常。
+          </p>
+          <button id="btn-run-selfcheck" class="secondary" type="button">執行本機自我檢測</button>
+        </div>
+        <div id="selfcheck-summary" class="inline-feedback"></div>
+        <div id="selfcheck-grid" class="selfcheck-grid"></div>
+      </div>
+    </div>
+
+    <div class="section-block">
+      <div class="section-header">
+        <h2 id="sec-backup">設定備份與還原預設值</h2>
+      </div>
+      <div class="card card-padded">
+        <p id="backup-desc" class="row-desc">將您的模組開關與信任清單匯出為本機 JSON 備份檔，或一鍵還原出廠預設防護設定。</p>
+        <div class="backup-actions">
+          <button id="btn-export-json" class="secondary" type="button">匯出設定 JSON</button>
+          <button id="btn-import-json" class="secondary" type="button">匯入設定 JSON</button>
+          <button id="btn-reset-defaults" class="text-action" type="button">還原預設值</button>
+          <input id="file-import-json" type="file" accept="application/json,.json" style="display:none" />
+        </div>
+        <div id="backup-feedback" class="inline-feedback"></div>
+      </div>
+    </div>
+
+    <footer class="product-footer">
+      <span id="footer-version">Basalt</span>
+      <span id="footer-arch">100% 本機純行為引擎 · 零明文讀取 · 零外部網路連線</span>
+    </footer>
+  </div>
+
+  <script type="module" src="./options.ts"></script>
+</body>
+</html>
