@@ -27,6 +27,46 @@ const SENSITIVE_FIELD_ATTR_REGEX =
 
 const CREDENTIAL_STORAGE_KEY_REGEX = /(token|auth|session|jwt|sid|bearer|refresh)/i;
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'hidden',
+  'submit',
+  'button',
+  'checkbox',
+  'radio',
+  'range',
+  'file',
+  'color',
+  'date',
+  'datetime-local',
+  'month',
+  'week',
+  'time',
+  'image',
+  'reset'
+]);
+
+const STATIC_MEDIA_OR_FONT_PATH_REGEX =
+  /\.(?:jpe?g|webp|avif|heic|mp4|m4s|m4v|m4a|webm|ts|m3u8|mpd|aac|mp3|ogg|opus|woff2?|ttf|otf)$/i;
+
+const STREAMING_MEDIA_SEGMENT_PATH_REGEX =
+  /\.(?:mp4|m4s|m4v|m4a|webm|ts|m3u8|mpd|aac|mp3|ogg|opus)$/i;
+
+function extractPathnameFast(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).pathname;
+  } catch {
+    return rawUrl.split(/[?#]/)[0] || '';
+  }
+}
+
+export function isStaticMediaOrFontAssetUrl(targetUrl: string): boolean {
+  return STATIC_MEDIA_OR_FONT_PATH_REGEX.test(extractPathnameFast(targetUrl));
+}
+
+export function isStreamingMediaSegmentUrl(targetUrl: string): boolean {
+  return STREAMING_MEDIA_SEGMENT_PATH_REGEX.test(extractPathnameFast(targetUrl));
+}
+
 /**
  * Zero-Plaintext Sensitive Field Identifier:
  * Inspects ONLY DOM attribute metadata (type, autocomplete, name, id, placeholder, aria-label).
@@ -35,7 +75,7 @@ const CREDENTIAL_STORAGE_KEY_REGEX = /(token|auth|session|jwt|sid|bearer|refresh
 export function isSensitiveFieldMetadata(meta: FieldMetadata): boolean {
   const t = (meta.type || '').toLowerCase();
   if (t === 'password') return true;
-  if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'checkbox' || t === 'radio') {
+  if (NON_TEXT_INPUT_TYPES.has(t)) {
     return false;
   }
 
@@ -82,6 +122,8 @@ export interface ZeroPlaintextExfilInput {
   msSinceHiddenAutofillTrap: number;   // Time since an invisible/off-screen password trap was autofilled
   msSinceCredentialStorageRead: number; // Time since JS accessed `document.cookie` or credential `localStorage` key
   isPageExitingWithPopulatedSecret?: boolean; // Smart delayed-exfil guard: page hiding/unloading after sensitive field was populated
+  isRelayedOnlySecretRead?: boolean;   // True when secret-read window came solely from one-shot storage/tab relay rather than direct DOM read
+  hasValidatedByteRangeHeader?: boolean; // True when GET request carries RFC-valid numeric `Range: bytes=...` header with 0 body/custom headers
 }
 
 export interface ZeroPlaintextExfilResult {
@@ -153,6 +195,14 @@ export function evaluateZeroPlaintextExfiltration(
   const justReadSecret = input.msSinceSecretDomRead >= 0 && input.msSinceSecretDomRead <= 2_500;
 
   if (justReadSecret) {
+    if (input.payloadByteLength === 0) {
+      if (input.hasValidatedByteRangeHeader && isStreamingMediaSegmentUrl(input.targetUrl)) {
+        return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+      }
+      if (input.isRelayedOnlySecretRead && isStaticMediaOrFontAssetUrl(input.targetUrl)) {
+        return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+      }
+    }
     return {
       isSensitiveLeak: true,
       isTokenLeak: false,
@@ -182,6 +232,9 @@ export function evaluateZeroPlaintextExfiltration(
 
   // 4. Credential storage / cookie access followed immediately (<= 2.5s) by cross-site data transmission
   if (input.msSinceCredentialStorageRead >= 0 && input.msSinceCredentialStorageRead <= 2_500) {
+    if (input.payloadByteLength === 0 && isStaticMediaOrFontAssetUrl(input.targetUrl)) {
+      return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+    }
     return {
       isSensitiveLeak: false,
       isTokenLeak: true,

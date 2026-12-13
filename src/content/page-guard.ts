@@ -29,7 +29,7 @@ import {
   isSensitiveFieldMetadata,
   type FieldMetadata
 } from '../detection/skimmer';
-import { isSameSite } from '../shared/domain';
+import { getRegistrableDomain, isSameSite } from '../shared/domain';
 import { normalizeBrowserLangToLocale, pick } from '../shared/i18n';
 import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../shared/types';
 
@@ -605,11 +605,13 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   //      hidden autofill geometry, and cross-site transmission boundaries.
   // =========================================================================
   const populatedSensitiveInputs = new WeakSet<SensitiveControlElement>();
+  const directReadsSinceInput = new WeakMap<SensitiveControlElement, number>();
   let hasPopulatedSensitiveOnPage = false;
   let hasSecretBeenReadOrKeylogged = false;
   let hasCrossSiteKeyloggerTaint = false;
   let lastPageExitOrHideAt = 0;
-  let lastSecretDomReadAt = 0;
+  let lastDirectSecretDomReadAt = 0;
+  let lastRelayedSecretReadAt = 0;
   let lastCrossSiteSecretReadAt = 0;
   let lastSensitiveInputEventAt = 0;
   let lastHiddenAutofillTrapAt = 0;
@@ -617,6 +619,92 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   let autofillTrapReported = false;
   const probedLocalTargets = new Set<string>();
   const reportedTokenHosts = new Set<string>();
+
+  const SRI_HASH_PREFIX_REGEX = /^sha(?:256|384|512)-[A-Za-z0-9+/=_-]{32,}/;
+  const STACK_HTTP_URL_REGEX = /https?:\/\/[^\s):]+/gi;
+
+  /**
+   * Distinguishes untrusted third-party cross-site script callers from the page's own
+   * cryptographically SRI-pinned bundles or sole dedicated CORS static application bundle host.
+   */
+  function hasUntrustedCrossSiteCaller(stack: string): boolean {
+    if (!hasCrossSiteCallerInStack(stack, location.href)) return false;
+    const matches = stack.match(STACK_HTTP_URL_REGEX);
+    if (!matches) return false;
+
+    const sriOrigins = new Set<string>();
+    let sameSiteExternalScripts = 0;
+    const corsExternalDomains = new Map<string, number>();
+
+    try {
+      const scripts = document.scripts;
+      const limit = scripts ? Math.min(scripts.length, 80) : 0;
+      for (let i = 0; i < limit; i++) {
+        const s = scripts[i];
+        const rawSrc = s.getAttribute('src') || s.src || '';
+        if (!rawSrc) continue;
+        let parsed: URL;
+        try {
+          parsed = new SafeURL(rawSrc, document.baseURI || location.href);
+        } catch {
+          continue;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+        const integrity = (s.getAttribute('integrity') || '').trim();
+        if (integrity && SRI_HASH_PREFIX_REGEX.test(integrity)) {
+          sriOrigins.add(parsed.origin);
+        }
+        if (isSameSite(location.href, parsed.href)) {
+          sameSiteExternalScripts++;
+        } else if (s.hasAttribute('crossorigin')) {
+          const dom = getRegistrableDomain(parsed.hostname);
+          if (dom) corsExternalDomains.set(dom, (corsExternalDomains.get(dom) || 0) + 1);
+        }
+      }
+
+      const preloads = document.querySelectorAll?.('link[rel="preload"][as="script"][integrity], link[rel="modulepreload"][integrity]');
+      if (preloads) {
+        for (let i = 0; i < Math.min(preloads.length, 40); i++) {
+          const lnk = preloads[i];
+          const href = lnk.getAttribute('href') || '';
+          const integrity = (lnk.getAttribute('integrity') || '').trim();
+          if (href && SRI_HASH_PREFIX_REGEX.test(integrity)) {
+            try {
+              sriOrigins.add(new SafeURL(href, document.baseURI || location.href).origin);
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore DOM inspection errors
+    }
+
+    let solePrimaryBundleDomain = '';
+    if (sameSiteExternalScripts === 0 && corsExternalDomains.size === 1) {
+      const firstEntry = corsExternalDomains.entries().next().value as [string, number] | undefined;
+      if (firstEntry && firstEntry[1] >= 3) {
+        solePrimaryBundleDomain = firstEntry[0];
+      }
+    }
+
+    for (const rawUrl of matches) {
+      if (isSameSite(location.href, rawUrl)) continue;
+      let callerParsed: URL;
+      try {
+        callerParsed = new SafeURL(rawUrl);
+      } catch {
+        return true;
+      }
+      if (sriOrigins.has(callerParsed.origin)) continue;
+      if (solePrimaryBundleDomain && getRegistrableDomain(callerParsed.hostname) === solePrimaryBundleDomain) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
 
   function getDeepActiveInput(): SensitiveControlElement | null {
     let cur: Element | null = document.activeElement;
@@ -629,8 +717,8 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   }
 
   // Zero-Plaintext Keystroke-Property Access Sensor:
-  // Detects keylogger scripts reading `KeyboardEvent.key`/`code`/`keyCode` or `InputEvent.data` while a sensitive
-  // password/payment input is focused — NEVER inspects the returned character!
+  // Detects keylogger scripts reading `KeyboardEvent.key`/`code`/`keyCode`/`which`/`charCode` or `InputEvent.data`
+  // while a sensitive password/payment input is focused — NEVER inspects the returned character!
   function hookKeystrokePropertySensor<T extends object>(proto: T | undefined, prop: string): void {
     if (!proto) return;
     const desc = Object.getOwnPropertyDescriptor(proto, prop);
@@ -645,10 +733,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             const activeInp = getDeepActiveInput();
             if (activeInp && isSensitiveFieldMetadata(extractFieldMeta(activeInp))) {
               const now = SafeDateNow();
-              lastSecretDomReadAt = now;
+              lastDirectSecretDomReadAt = now;
               hasSecretBeenReadOrKeylogged = true;
               const stack = getAuthenticCallStack();
-              if (hasCrossSiteCallerInStack(stack, location.href)) {
+              if (hasUntrustedCrossSiteCaller(stack)) {
                 lastCrossSiteSecretReadAt = now;
                 hasCrossSiteKeyloggerTaint = true;
               }
@@ -666,13 +754,16 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     hookKeystrokePropertySensor(KeyboardEvent.prototype, 'key');
     hookKeystrokePropertySensor(KeyboardEvent.prototype, 'code');
     hookKeystrokePropertySensor(KeyboardEvent.prototype, 'keyCode');
+    hookKeystrokePropertySensor(KeyboardEvent.prototype, 'which');
+    hookKeystrokePropertySensor(KeyboardEvent.prototype, 'charCode');
   }
   if (typeof InputEvent !== 'undefined') {
     hookKeystrokePropertySensor(InputEvent.prototype, 'data');
   }
 
-  // Detect cross-site third-party scripts attaching keyloggers (`keydown`/`keyup`/`keypress`)
-  // without ever reading `.value`, while adding zero overhead to non-keystroke event registrations!
+  // Detect untrusted cross-site third-party scripts attaching keyloggers directly onto a sensitive control
+  // (Global window/document Escape or framework event-delegation listeners are evaluated via `hookKeystrokePropertySensor`
+  // only when they actually read a keystroke property while a sensitive field is focused).
   const KEYSTROKE_EVENTS = new Set(['keydown', 'keyup', 'keypress', 'beforeinput']);
   const origAddEventListener = EventTarget.prototype.addEventListener;
   try {
@@ -686,15 +777,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         !hasCrossSiteKeyloggerTaint &&
         KEYSTROKE_EVENTS.has(type) &&
         isActive('skimmerGuard') &&
-        (this === window ||
-          this === document ||
-          this === document.documentElement ||
-          this === document.body ||
-          this instanceof HTMLFormElement ||
-          (this instanceof HTMLInputElement && isSensitiveFieldMetadata(extractFieldMeta(this))))
+        isTextControlElement(this) &&
+        isSensitiveFieldMetadata(extractFieldMeta(this))
       ) {
         const stack = getAuthenticCallStack();
-        if (hasCrossSiteCallerInStack(stack, location.href)) {
+        if (hasUntrustedCrossSiteCaller(stack)) {
           hasCrossSiteKeyloggerTaint = true;
           if (hasPopulatedSensitiveOnPage) {
             lastCrossSiteSecretReadAt = SafeDateNow();
@@ -748,6 +835,24 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
   }
 
+  function recordDirectSensitiveElementRead(el: SensitiveControlElement): void {
+    const now = SafeDateNow();
+    const stack = getAuthenticCallStack();
+    const untrustedCrossSite = hasUntrustedCrossSiteCaller(stack);
+    const prevReads = directReadsSinceInput.get(el) || 0;
+    directReadsSinceInput.set(el, prevReads + 1);
+    const userRecentlyInteracted =
+      lastSensitiveInputEventAt > 0 && now - lastSensitiveInputEventAt <= 10_000;
+
+    if (untrustedCrossSite || userRecentlyInteracted || prevReads < 2) {
+      lastDirectSecretDomReadAt = now;
+      hasSecretBeenReadOrKeylogged = true;
+      if (untrustedCrossSite) {
+        lastCrossSiteSecretReadAt = now;
+      }
+    }
+  }
+
   function hookSensitiveValueProperty(proto: object | undefined): void {
     if (!proto) return;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -765,13 +870,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             isSensitiveFieldMetadata(extractFieldMeta(this)) &&
             isPopulatedSensitiveInput(this)
           ) {
-            const now = SafeDateNow();
-            lastSecretDomReadAt = now;
-            hasSecretBeenReadOrKeylogged = true;
-            const stack = getAuthenticCallStack();
-            if (hasCrossSiteCallerInStack(stack, location.href)) {
-              lastCrossSiteSecretReadAt = now;
-            }
+            recordDirectSensitiveElementRead(this);
           }
           // Pure pass-through: never assigns, inspects, or stores the plaintext value
           return origGet.call(this);
@@ -781,6 +880,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
               if (isTextControlElement(this) && isSensitiveFieldMetadata(extractFieldMeta(this))) {
                 // Zero-plaintext empty-length check only: React/Vue mounting `<input type="password" value="">`
                 // must NEVER mark an empty password input as populated!
+                directReadsSinceInput.set(this, 0);
                 if (String(val ?? '').length > 0) {
                   populatedSensitiveInputs.add(this);
                   hasPopulatedSensitiveOnPage = true;
@@ -816,13 +916,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             for (let i = 0; i < controls.length; i++) {
               const ctrl = controls[i];
               if (isTextControlElement(ctrl) && isSensitiveFieldMetadata(extractFieldMeta(ctrl)) && isPopulatedSensitiveInput(ctrl)) {
-                const now = SafeDateNow();
-                lastSecretDomReadAt = now;
-                hasSecretBeenReadOrKeylogged = true;
-                const stack = getAuthenticCallStack();
-                if (hasCrossSiteCallerInStack(stack, location.href)) {
-                  lastCrossSiteSecretReadAt = now;
-                }
+                recordDirectSensitiveElementRead(ctrl);
                 break;
               }
             }
@@ -845,6 +939,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
     const now = SafeDateNow();
     snapshotFormAction(el);
+    directReadsSinceInput.set(el, 0);
     populatedSensitiveInputs.add(el);
     hasPopulatedSensitiveOnPage = true;
     lastSensitiveInputEventAt = now;
@@ -939,17 +1034,29 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     return ts > 0 && now >= ts ? now - ts : -1;
   }
 
+  function getEffectiveSecretDomReadAt(): number {
+    return lastDirectSecretDomReadAt >= lastRelayedSecretReadAt
+      ? lastDirectSecretDomReadAt
+      : lastRelayedSecretReadAt;
+  }
+
+  function isDirectSecretStashWindowActive(): boolean {
+    const dDirect = elapsedSince(lastDirectSecretDomReadAt, SafeDateNow());
+    return dDirect >= 0 && dDirect <= 2_500;
+  }
+
   function isSecretExfilWindowActive(): boolean {
     const now = SafeDateNow();
-    const dRead = elapsedSince(lastSecretDomReadAt, now);
+    const dRead = elapsedSince(getEffectiveSecretDomReadAt(), now);
     const dCross = elapsedSince(lastCrossSiteSecretReadAt, now);
     return (dRead >= 0 && dRead <= 2_500) || (dCross >= 0 && dCross <= 120_000);
   }
 
   // Zero-Plaintext Cross-Page Dead-Drop Relay Guard (`Storage.setItem` -> Page B `Storage.getItem`)
   // + Credential Storage Access Sensors (`Storage.getItem` key-name check)
-  const TAINT_SESSION_KEY = '__bg_tainted_keys_v1__';
-  const DEAD_DROP_TTL_MS = 300_000; // 5 minutes in volatile sessionStorage only
+  const LEGACY_TAINT_SESSION_KEY = '__bg_tainted_keys_v1__';
+  const TAINT_SESSION_KEY = '__basalt_dd_v2__';
+  const DEAD_DROP_TTL_MS = 15_000; // 15s one-shot TTL in volatile sessionStorage (prevents multi-minute SPA heartbeat loops)
   const rawStorageGetItem =
     typeof Storage !== 'undefined' && Storage.prototype.getItem ? Storage.prototype.getItem : null;
   const rawStorageSetItem =
@@ -959,6 +1066,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   let rawSessionStorage: Storage | null = null;
   try {
     rawSessionStorage = window.sessionStorage;
+    if (rawSessionStorage && rawStorageRemoveItem) {
+      rawStorageRemoveItem.call(rawSessionStorage, LEGACY_TAINT_SESSION_KEY);
+    }
   } catch {
     rawSessionStorage = null;
   }
@@ -1030,8 +1140,8 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       if (!isInternalExtensionKey(k) && isActive('skimmerGuard')) {
         if (valLen < 6) {
           clearTaintedStorageKey(k);
-        } else if (isSecretExfilWindowActive()) {
-          // Record ONLY the key name in volatile sessionStorage (never touches or stores `value`!)
+        } else if (isDirectSecretStashWindowActive()) {
+          // Record ONLY the key name from direct DOM secret reads (never from relayed reads — prevents self-perpetuating loops!)
           markTaintedStorageKey(k);
         }
       }
@@ -1040,8 +1150,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     function onStorageKeyRead(k: string): void {
       if (!isInternalExtensionKey(k)) {
         if (isActive('skimmerGuard') && isStorageKeyTainted(k)) {
-          // Cross-page dead-drop relay detected: Page A stashed data right after reading a secret, and Page B is now reading it!
-          lastSecretDomReadAt = SafeDateNow();
+          // Consume one-shot dead-drop token immediately so periodic SPA state heartbeats never re-trigger in a loop
+          clearTaintedStorageKey(k);
+          lastRelayedSecretReadAt = SafeDateNow();
         } else if (isActive('tokenExfilWarn') && isCredentialStorageKey(k)) {
           lastCredentialStorageReadAt = SafeDateNow();
         }
@@ -1147,11 +1258,12 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     const OrigBC = window.BroadcastChannel;
     const origBcPost = OrigBC.prototype.postMessage;
     let internalTaintChannel: BroadcastChannel | null = null;
+    let lastBcTaintSentAt = 0;
     try {
       internalTaintChannel = new OrigBC(TAINT_BC_NAME);
       internalTaintChannel.addEventListener('message', () => {
         if (isActive('skimmerGuard')) {
-          lastSecretDomReadAt = SafeDateNow();
+          lastRelayedSecretReadAt = SafeDateNow();
         }
       });
     } catch {
@@ -1160,7 +1272,15 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
     try {
       OrigBC.prototype.postMessage = cloakAsNative(function (this: BroadcastChannel, message: unknown): void {
-        if (this !== internalTaintChannel && isActive('skimmerGuard') && isSecretExfilWindowActive()) {
+        const now = SafeDateNow();
+        if (
+          this !== internalTaintChannel &&
+          internalTaintChannel &&
+          isActive('skimmerGuard') &&
+          isDirectSecretStashWindowActive() &&
+          now - lastBcTaintSentAt > 1_000
+        ) {
+          lastBcTaintSentAt = now;
           try {
             origBcPost.call(internalTaintChannel, 1);
           } catch {
@@ -1194,8 +1314,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
           if (isActive('skimmerGuard') && rawStorageGetItem && rawSessionStorage) {
             try {
               const exp = Number(rawStorageGetItem.call(rawSessionStorage, WIN_NAME_TAINT_KEY) || '0');
-              if (exp >= SafeDateNow()) {
-                lastSecretDomReadAt = SafeDateNow();
+              if (exp > 0) {
+                rawStorageRemoveItem?.call(rawSessionStorage, WIN_NAME_TAINT_KEY);
+                if (exp >= SafeDateNow()) {
+                  lastRelayedSecretReadAt = SafeDateNow();
+                }
               }
             } catch {
               // Ignore
@@ -1208,7 +1331,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             try {
               if (String(val ?? '').length < 6) {
                 rawStorageRemoveItem?.call(rawSessionStorage, WIN_NAME_TAINT_KEY);
-              } else if (isSecretExfilWindowActive() && rawStorageSetItem) {
+              } else if (isDirectSecretStashWindowActive() && rawStorageSetItem) {
                 rawStorageSetItem.call(rawSessionStorage, WIN_NAME_TAINT_KEY, String(SafeDateNow() + DEAD_DROP_TTL_MS));
               }
             } catch {
@@ -1293,7 +1416,8 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     targetUrl: string,
     payloadByteLength: number,
     channel: 'http' | 'ws' | 'subresource' = 'http',
-    isExitBeacon = false
+    isExitBeacon = false,
+    hasValidatedByteRangeHeader = false
   ): boolean {
     let parsedTarget: URL;
     try {
@@ -1311,6 +1435,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     if (!isActive('skimmerGuard') && !isActive('tokenExfilWarn')) return true;
 
     const now = SafeDateNow();
+    const effectiveSecretReadAt = getEffectiveSecretDomReadAt();
     const isExitingNow =
       hasPopulatedSensitiveOnPage &&
       hasSecretBeenReadOrKeylogged &&
@@ -1320,12 +1445,16 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
     const hasRecentActivity =
       isExitingNow ||
-      lastSecretDomReadAt > 0 ||
+      effectiveSecretReadAt > 0 ||
       lastCrossSiteSecretReadAt > 0 ||
       lastSensitiveInputEventAt > 0 ||
       lastHiddenAutofillTrapAt > 0 ||
       lastCredentialStorageReadAt > 0;
     if (!hasRecentActivity) return true;
+
+    const dDirect = elapsedSince(lastDirectSecretDomReadAt, now);
+    const dRelayed = elapsedSince(lastRelayedSecretReadAt, now);
+    const isRelayedOnly = (dDirect < 0 || dDirect > 2_500) && dRelayed >= 0 && dRelayed <= 2_500;
 
     const result = evaluateZeroPlaintextExfiltration(
       {
@@ -1333,12 +1462,14 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         targetUrl: absUrl,
         payloadByteLength,
         urlQueryLength: parsedTarget.search.length,
-        msSinceSecretDomRead: elapsedSince(lastSecretDomReadAt, now),
+        msSinceSecretDomRead: elapsedSince(effectiveSecretReadAt, now),
         msSinceCrossSiteSecretRead: elapsedSince(lastCrossSiteSecretReadAt, now),
         msSinceSensitiveInputEvent: elapsedSince(lastSensitiveInputEventAt, now),
         msSinceHiddenAutofillTrap: elapsedSince(lastHiddenAutofillTrapAt, now),
         msSinceCredentialStorageRead: elapsedSince(lastCredentialStorageReadAt, now),
-        isPageExitingWithPopulatedSecret: isExitingNow
+        isPageExitingWithPopulatedSecret: isExitingNow,
+        isRelayedOnlySecretRead: isRelayedOnly,
+        hasValidatedByteRangeHeader
       },
       cfg.locale
     );
@@ -1410,47 +1541,78 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     'cache-control',
     'pragma',
     'if-modified-since',
-    'if-none-match'
+    'if-none-match',
+    'if-range',
+    'priority',
+    'sec-ch-ua',
+    'sec-ch-ua-mobile',
+    'sec-ch-ua-platform',
+    'sec-fetch-dest',
+    'sec-fetch-mode',
+    'sec-fetch-site',
+    'x-requested-with'
   ]);
+
+  const STRICT_BYTE_RANGE_REGEX = /^bytes=\d+-\d*(?:,\s*\d+-\d*)*$/i;
+
+  function inspectSingleHeader(rawName: string, rawVal: unknown): { customBytes: number; validByteRange: boolean } {
+    const lower = String(rawName || '').toLowerCase();
+    const valStr = String(rawVal ?? '');
+    if (lower === 'range') {
+      if (STRICT_BYTE_RANGE_REGEX.test(valStr.trim())) {
+        return { customBytes: 0, validByteRange: true };
+      }
+      return { customBytes: valStr.length, validByteRange: false };
+    }
+    if (SAFELISTED_STD_HEADERS.has(lower)) {
+      return { customBytes: 0, validByteRange: false };
+    }
+    return { customBytes: valStr.length, validByteRange: false };
+  }
 
   /**
    * 100% Zero-Plaintext Custom Header Byte-Length Estimator:
-   * Sums ONLY `.length` of non-safelisted HTTP headers (never inspects, copies, or stores header values)
-   * to close bodyless/queryless GET header exfiltration (`fetch(url, { headers: { 'X-Data': secret } })`).
+   * Sums ONLY `.length` of non-safelisted HTTP headers (never stores or copies header values)
+   * while validating numeric RFC byte-range headers (`Range: bytes=0-524287`) for MSE media streaming.
    */
-  function estimateCustomHeadersBytes(headers: unknown): number {
-    if (!headers) return 0;
+  function inspectCustomHeaders(headers: unknown): { customBytes: number; hasValidByteRange: boolean } {
+    if (!headers) return { customBytes: 0, hasValidByteRange: false };
     let total = 0;
+    let hasValidByteRange = false;
     try {
       if (typeof Headers !== 'undefined' && headers instanceof Headers) {
         headers.forEach((val, key) => {
-          if (!SAFELISTED_STD_HEADERS.has(String(key).toLowerCase())) {
-            total += String(val ?? '').length;
-          }
+          const h = inspectSingleHeader(key, val);
+          total += h.customBytes;
+          if (h.validByteRange) hasValidByteRange = true;
         });
       } else if (Array.isArray(headers)) {
         for (let i = 0; i < headers.length; i++) {
           const pair = headers[i];
           if (Array.isArray(pair) && pair.length >= 2) {
-            if (!SAFELISTED_STD_HEADERS.has(String(pair[0]).toLowerCase())) {
-              total += String(pair[1] ?? '').length;
-            }
+            const h = inspectSingleHeader(String(pair[0]), pair[1]);
+            total += h.customBytes;
+            if (h.validByteRange) hasValidByteRange = true;
           }
         }
       } else if (typeof headers === 'object') {
         for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
-          if (!SAFELISTED_STD_HEADERS.has(k.toLowerCase())) {
-            total += String(v ?? '').length;
-          }
+          const h = inspectSingleHeader(k, v);
+          total += h.customBytes;
+          if (h.validByteRange) hasValidByteRange = true;
         }
       }
     } catch {
       // Ignore
     }
-    return total;
+    return { customBytes: total, hasValidByteRange };
   }
 
-  // v1.9.2 Delayed `new Request(url, init)` Taint-Stashing Guard:
+  function estimateCustomHeadersBytes(headers: unknown): number {
+    return inspectCustomHeaders(headers).customBytes;
+  }
+
+  // Delayed `new Request(url, init)` Taint-Stashing Guard:
   // Catches attackers who pack stolen fields into `new Request(crossSiteUrl, { method: 'POST', body })`
   // inside the 2.5s window and delay `fetch(req)` / `cache.add(req)` until after the window expires!
   const taintedRequests = new WeakSet<Request>();
@@ -1460,16 +1622,23 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       new Proxy(OrigRequest, {
         construct(target, args, newTarget) {
           const req = Reflect.construct(target, args, newTarget) as Request;
-          if (isActive('skimmerGuard') && isSecretExfilWindowActive()) {
+          if (isActive('skimmerGuard') && isDirectSecretStashWindowActive()) {
             try {
               const init = args[1] as RequestInit | undefined;
               const parsed = new SafeURL(req.url, document.baseURI || location.href);
               if (!isSameSite(location.href, parsed.href)) {
-                let bytes = estimatePayloadBytes(init?.body) + estimateCustomHeadersBytes(init?.headers || req.headers);
-                if (bytes === 0 && (req.method || 'GET').toUpperCase() !== 'GET' && (req.method || 'GET').toUpperCase() !== 'HEAD') {
+                const hdrInfo = inspectCustomHeaders(init?.headers || req.headers);
+                let bytes = estimatePayloadBytes(init?.body) + hdrInfo.customBytes;
+                const method = (req.method || 'GET').toUpperCase();
+                if (bytes === 0 && method !== 'GET' && method !== 'HEAD') {
                   bytes = 16;
                 }
-                if (bytes >= 6 || parsed.search.length >= 6) {
+                const isRangeMediaGet =
+                  bytes === 0 &&
+                  method === 'GET' &&
+                  hdrInfo.hasValidByteRange &&
+                  /\.(?:mp4|m4s|m4v|m4a|webm|ts|m3u8|mpd|aac|mp3|ogg|opus)$/i.test(parsed.pathname);
+                if (!isRangeMediaGet && (bytes >= 6 || parsed.search.length >= 6)) {
                   taintedRequests.add(req);
                 }
               }
@@ -1518,18 +1687,23 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       return Promise.reject(new TypeError('Blocked by Basalt Skimmer Guard'));
     }
     const url = extractFetchTargetUrl(input);
-    let bytes = estimatePayloadBytes(init?.body) + estimateCustomHeadersBytes(init?.headers);
+    const initHdr = inspectCustomHeaders(init?.headers);
+    let bytes = estimatePayloadBytes(init?.body) + initHdr.customBytes;
+    let hasValidRange = initHdr.hasValidByteRange;
+    let method = (init?.method || 'GET').toUpperCase();
     let keepalive = Boolean(init?.keepalive);
     if (typeof Request !== 'undefined' && input instanceof Request) {
-      bytes += estimateCustomHeadersBytes(input.headers);
-      if (bytes === 0) {
-        const m = (input.method || 'GET').toUpperCase();
-        if (m !== 'GET' && m !== 'HEAD') bytes = 16;
-      }
+      const reqHdr = inspectCustomHeaders(input.headers);
+      bytes += reqHdr.customBytes;
+      if (reqHdr.hasValidByteRange) hasValidRange = true;
+      method = (init?.method || input.method || 'GET').toUpperCase();
       if (!keepalive && input.keepalive) keepalive = true;
     }
+    if (bytes === 0 && method !== 'GET' && method !== 'HEAD') {
+      bytes = 16;
+    }
     const isExitFetch = keepalive && document.visibilityState === 'hidden';
-    if (!checkOutboundRequest(url, bytes, 'http', isExitFetch)) {
+    if (!checkOutboundRequest(url, bytes, 'http', isExitFetch, method === 'GET' && bytes === 0 && hasValidRange)) {
       return Promise.reject(new TypeError('Blocked by Basalt Skimmer Guard'));
     }
     return init !== undefined ? origFetch(input, init) : origFetch(input);
@@ -1539,7 +1713,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   const origXhrSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   const origXhrSend = XMLHttpRequest.prototype.send;
   const xhrUrls = new WeakMap<XMLHttpRequest, string>();
+  const xhrMethods = new WeakMap<XMLHttpRequest, string>();
   const xhrHeaderBytes = new WeakMap<XMLHttpRequest, number>();
+  const xhrHasValidRange = new WeakMap<XMLHttpRequest, boolean>();
 
   XMLHttpRequest.prototype.open = cloakAsNative(function (
     this: XMLHttpRequest,
@@ -1548,7 +1724,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     ...rest: unknown[]
   ): void {
     xhrUrls.set(this, String(url));
+    xhrMethods.set(this, String(method || 'GET').toUpperCase());
     xhrHeaderBytes.set(this, 0);
+    xhrHasValidRange.set(this, false);
     return (origXhrOpen as (...args: unknown[]) => void).apply(this, [method, url, ...rest]);
   }, 'open') as typeof XMLHttpRequest.prototype.open;
 
@@ -1559,8 +1737,12 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         name: string,
         value: string
       ): void {
-        if (!SAFELISTED_STD_HEADERS.has(String(name || '').toLowerCase())) {
-          xhrHeaderBytes.set(this, (xhrHeaderBytes.get(this) || 0) + String(value ?? '').length);
+        const h = inspectSingleHeader(name, value);
+        if (h.customBytes > 0) {
+          xhrHeaderBytes.set(this, (xhrHeaderBytes.get(this) || 0) + h.customBytes);
+        }
+        if (h.validByteRange) {
+          xhrHasValidRange.set(this, true);
         }
         return origXhrSetHeader.call(this, name, value);
       }, 'setRequestHeader');
@@ -1574,8 +1756,13 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     body?: Document | XMLHttpRequestBodyInit | null
   ): void {
     const url = xhrUrls.get(this) || '';
-    const bytes = estimatePayloadBytes(body) + (xhrHeaderBytes.get(this) || 0);
-    if (url && !checkOutboundRequest(url, bytes, 'http')) {
+    const method = xhrMethods.get(this) || 'GET';
+    let bytes = estimatePayloadBytes(body) + (xhrHeaderBytes.get(this) || 0);
+    if (bytes === 0 && method !== 'GET' && method !== 'HEAD') {
+      bytes = 16;
+    }
+    const validRangeGet = method === 'GET' && bytes === 0 && Boolean(xhrHasValidRange.get(this));
+    if (url && !checkOutboundRequest(url, bytes, 'http', false, validRangeGet)) {
       try {
         this.abort();
       } catch {
@@ -2270,7 +2457,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
           pageUrl: location.href,
           iceServers: config.iceServers,
           hasPopulatedSensitiveField: hasPopulatedSensitiveOnPage,
-          msSinceSecretDomRead: elapsedSince(lastSecretDomReadAt, now),
+          msSinceSecretDomRead: elapsedSince(getEffectiveSecretDomReadAt(), now),
           msSinceCrossSiteSecretRead: elapsedSince(lastCrossSiteSecretReadAt, now),
           msSinceSensitiveInputEvent: elapsedSince(lastSensitiveInputEventAt, now)
         },
