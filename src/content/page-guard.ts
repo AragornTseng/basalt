@@ -961,42 +961,55 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     hookKeystrokePropertySensor(InputEvent.prototype, 'data');
   }
 
-  // Detect untrusted cross-site third-party scripts attaching keyloggers directly onto a sensitive control
-  // (Global window/document Escape or framework event-delegation listeners are evaluated via `hookKeystrokePropertySensor`
-  // only when they actually read a keystroke property while a sensitive field is focused).
+  // Detect untrusted cross-site third-party scripts attaching keyloggers directly onto a sensitive control.
+  // Scoped strictly to HTMLInputElement & HTMLTextAreaElement prototypes (never EventTarget.prototype)
+  // so window/document listeners (e.g. legacy third-party `window.addEventListener('unload', ...)` calls
+  // that trigger Chrome Permissions-Policy violations) never pass through or get attributed to Basalt.
   const KEYSTROKE_EVENTS = new Set(['keydown', 'keyup', 'keypress', 'beforeinput']);
   const origAddEventListener = EventTarget.prototype.addEventListener;
-  try {
-    EventTarget.prototype.addEventListener = cloakAsNative(function (
-      this: EventTarget,
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options?: boolean | AddEventListenerOptions
-    ): void {
-      if (
-        !hasCrossSiteKeyloggerTaint &&
-        KEYSTROKE_EVENTS.has(type) &&
-        isActive('skimmerGuard') &&
-        isTextControlElement(this) &&
-        isSensitiveFieldMetadata(extractFieldMeta(this))
-      ) {
-        const stack = getAuthenticCallStack();
-        const untrusted = findUntrustedCrossSiteCallerDomains(stack);
-        if (untrusted.length > 0) {
-          hasCrossSiteKeyloggerTaint = true;
-          const now = SafeDateNow();
-          for (const d of untrusted) {
-            if (taintedCrossSiteCallerDomains.size < 32) taintedCrossSiteCallerDomains.set(d, now);
-          }
-          if (hasPopulatedSensitiveOnPage) {
-            lastCrossSiteSecretReadAt = now;
-          }
+  const wrappedControlAddEventListener = cloakAsNative(function (
+    this: EventTarget,
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions
+  ): void {
+    if (
+      !hasCrossSiteKeyloggerTaint &&
+      KEYSTROKE_EVENTS.has(type) &&
+      isActive('skimmerGuard') &&
+      isTextControlElement(this) &&
+      isSensitiveFieldMetadata(extractFieldMeta(this))
+    ) {
+      const stack = getAuthenticCallStack();
+      const untrusted = findUntrustedCrossSiteCallerDomains(stack);
+      if (untrusted.length > 0) {
+        hasCrossSiteKeyloggerTaint = true;
+        const now = SafeDateNow();
+        for (const d of untrusted) {
+          if (taintedCrossSiteCallerDomains.size < 32) taintedCrossSiteCallerDomains.set(d, now);
+        }
+        if (hasPopulatedSensitiveOnPage) {
+          lastCrossSiteSecretReadAt = now;
         }
       }
-      return origAddEventListener.call(this, type, listener, options);
-    }, 'addEventListener');
-  } catch {
-    // Ignore
+    }
+    return origAddEventListener.call(this, type, listener, options);
+  }, 'addEventListener');
+  for (const ctrlProto of [
+    typeof HTMLInputElement !== 'undefined' ? HTMLInputElement.prototype : null,
+    typeof HTMLTextAreaElement !== 'undefined' ? HTMLTextAreaElement.prototype : null
+  ]) {
+    if (!ctrlProto) continue;
+    try {
+      Object.defineProperty(ctrlProto, 'addEventListener', {
+        configurable: true,
+        writable: true,
+        enumerable: true,
+        value: wrappedControlAddEventListener
+      });
+    } catch {
+      // Ignore
+    }
   }
 
   // Track page unload / tab-hide transitions to catch delayed keyloggers that flush on exit
@@ -2054,16 +2067,21 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     return origXhrSend.call(this, body);
   }, 'send');
 
-  if (navigator.sendBeacon) {
-    const origSendBeacon = navigator.sendBeacon.bind(navigator);
-    navigator.sendBeacon = cloakAsNative(function (url: string | URL, data?: BodyInit | null): boolean {
-      const bytes = estimatePayloadBytes(data);
-      const isExitBeacon = document.visibilityState === 'hidden' || lastPageExitOrHideAt > 0;
-      if (!checkOutboundRequest(String(url), bytes, 'http', isExitBeacon)) {
-        return false;
-      }
-      return origSendBeacon(url, data);
-    }, 'sendBeacon');
+  const rawSendBeacon = safeProp<typeof navigator.sendBeacon>(navigator, 'sendBeacon');
+  if (typeof rawSendBeacon === 'function') {
+    const origSendBeacon = rawSendBeacon.bind(navigator);
+    try {
+      navigator.sendBeacon = cloakAsNative(function (url: string | URL, data?: BodyInit | null): boolean {
+        const bytes = estimatePayloadBytes(data);
+        const isExitBeacon = document.visibilityState === 'hidden' || lastPageExitOrHideAt > 0;
+        if (!checkOutboundRequest(String(url), bytes, 'http', isExitBeacon)) {
+          return false;
+        }
+        return origSendBeacon(url, data);
+      }, 'sendBeacon');
+    } catch {
+      // Ignore
+    }
   }
 
   if (typeof WebSocket !== 'undefined') {
