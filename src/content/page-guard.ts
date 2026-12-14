@@ -26,6 +26,7 @@ import {
   extractUrlsFromSrcset,
   hasCrossSiteCallerInStack,
   inspectWebRtcIceExfiltration,
+  isBenignFirstPartyCdnMediaGet,
   isCredentialStorageKey,
   isSensitiveFieldMetadata,
   type FieldMetadata
@@ -733,6 +734,43 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       for (const [dom, count] of domainCounts.entries()) {
         if (count >= 3 && preSecretAppBundleDomains.size < 16) {
           preSecretAppBundleDomains.add(dom);
+        }
+      }
+      // Also harvest pre-declared `<link rel="preconnect|dns-prefetch">` and already-loaded
+      // initial HTML resource domains BEFORE any sensitive field is ever touched or populated.
+      const hints = document.querySelectorAll?.(
+        'link[rel~="preconnect"][href], link[rel~="dns-prefetch"][href]'
+      );
+      if (hints) {
+        for (let i = 0; i < Math.min(hints.length, 60) && preSecretObservedDomains.size < 48; i++) {
+          const href = hints[i].getAttribute('href') || '';
+          if (!href) continue;
+          try {
+            const p = new SafeURL(href, document.baseURI || location.href);
+            if ((p.protocol === 'http:' || p.protocol === 'https:') && !isSameSite(location.href, p.href)) {
+              const dom = getRegistrableDomain(p.hostname);
+              if (dom) preSecretObservedDomains.add(dom);
+            }
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+        const entries = performance.getEntriesByType('resource');
+        const eLimit = Math.min(entries.length, 150);
+        for (let i = 0; i < eLimit && preSecretObservedDomains.size < 48; i++) {
+          const name = entries[i]?.name || '';
+          if (!name || (!name.startsWith('http://') && !name.startsWith('https://'))) continue;
+          try {
+            const p = new SafeURL(name);
+            if (!isSameSite(location.href, p.href)) {
+              const dom = getRegistrableDomain(p.hostname);
+              if (dom) preSecretObservedDomains.add(dom);
+            }
+          } catch {
+            // Ignore
+          }
         }
       }
     } catch {
@@ -1856,7 +1894,20 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
                   method === 'GET' &&
                   hdrInfo.hasValidByteRange &&
                   /\.(?:mp4|m4s|m4v|m4a|webm|ts|m3u8|mpd|aac|mp3|ogg|opus)$/i.test(parsed.pathname);
-                if (!isRangeMediaGet && (bytes >= 6 || parsed.search.length >= 6)) {
+                const isBenignMediaGet =
+                  bytes === 0 && method === 'GET' && isBenignFirstPartyCdnMediaGet(parsed.href);
+                const reqDom = getRegistrableDomain(parsed.hostname);
+                const isPreEstablishedFirstParty =
+                  Boolean(reqDom && preSecretObservedDomains.has(reqDom)) &&
+                  lastCrossSiteSecretReadAt === 0 &&
+                  lastHiddenAutofillTrapAt === 0 &&
+                  findUntrustedCrossSiteCallerDomains(getAuthenticCallStack()).length === 0;
+                if (
+                  !isRangeMediaGet &&
+                  !isBenignMediaGet &&
+                  !isPreEstablishedFirstParty &&
+                  (bytes >= 6 || parsed.search.length >= 6)
+                ) {
                   taintedRequests.add(req);
                 }
               }
