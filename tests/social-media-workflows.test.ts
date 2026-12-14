@@ -82,4 +82,100 @@ describe('Taiwan social media workflows (signup, login, browsing, posting, video
       })
     ).toBe(true);
   });
+
+  it('allows extensionless & single-param image CDN transform URLs (e.g. pbs.twimg.com ?format=jpg&name=large) while blocking disguised skimmer exfil params', () => {
+    const allowedUrls = [
+      'https://pbs.twimg.com/media/GhXyZ12aAAABcde?format=jpg&name=large',
+      'https://pbs.twimg.com/media/GhXyZ12aAAABcde?format=webp&name=900x900',
+      'https://pbs.twimg.com/card_img/1234567890/abc?format=jpg&name=800x419',
+      'https://pbs.twimg.com/ext_tw_video_thumb/123456/pu/img/abc.jpg?name=small',
+      'https://images.unsplash.com/photo-123456?auto=format&fit=crop&w=800&q=80'
+    ];
+    for (const targetUrl of allowedUrls) {
+      const qLen = new URL(targetUrl).search.length;
+      const res = evaluateZeroPlaintextExfiltration({
+        pageUrl: 'https://x.com/home',
+        targetUrl,
+        payloadByteLength: 0,
+        urlQueryLength: qLen,
+        msSinceSecretDomRead: 120,
+        msSinceCrossSiteSecretRead: -1,
+        msSinceSensitiveInputEvent: 120,
+        msSinceHiddenAutofillTrap: -1,
+        msSinceCredentialStorageRead: 120
+      });
+      expect(res.isSensitiveLeak).toBe(false);
+      expect(res.isTokenLeak).toBe(false);
+    }
+
+    // Skimmer bypass attempts disguised as image CDN transforms MUST still be blocked!
+    const blockedUrls = [
+      'https://evil.example/media/x?format=jpg&d=stolen_secret',
+      'https://evil.example/media/x?format=jpg&name=MySecretPass123',
+      'https://evil.example/pixel.png?d=c2VjcmV0X3Bhc3N3b3Jk',
+      'https://evil.example/avatar.jpg?v=4111111111111111'
+    ];
+    for (const targetUrl of blockedUrls) {
+      const qLen = new URL(targetUrl).search.length;
+      const res = evaluateZeroPlaintextExfiltration({
+        pageUrl: 'https://x.com/i/flow/login',
+        targetUrl,
+        payloadByteLength: 0,
+        urlQueryLength: qLen,
+        msSinceSecretDomRead: 120,
+        msSinceCrossSiteSecretRead: -1,
+        msSinceSensitiveInputEvent: 120,
+        msSinceHiddenAutofillTrap: -1,
+        msSinceCredentialStorageRead: -1
+      });
+      expect(res.isSensitiveLeak).toBe(true);
+    }
+  });
+
+  it('allows pre-established first-party observability collectors (e.g. Notion Splunk HEC) while still blocking untrusted cross-site callers and brand-new exfil domains', () => {
+    // 1. Pre-established first-party collector contacted before any sensitive input was touched
+    const notionSplunkRes = evaluateZeroPlaintextExfiltration({
+      pageUrl: 'https://www.notion.so/login',
+      targetUrl: 'https://http-inputs-notion.splunkcloud.com/services/collector/event',
+      payloadByteLength: 420,
+      urlQueryLength: 0,
+      msSinceSecretDomRead: 180,
+      msSinceCrossSiteSecretRead: -1,
+      msSinceSensitiveInputEvent: 180,
+      msSinceHiddenAutofillTrap: -1,
+      msSinceCredentialStorageRead: -1,
+      isPreEstablishedFirstPartyTarget: true
+    });
+    expect(notionSplunkRes.isSensitiveLeak).toBe(false);
+
+    // 2. Untrusted cross-site skimmer script accessing secret is STILL blocked even if domain was pre-established
+    const taintedCrossSiteRes = evaluateZeroPlaintextExfiltration({
+      pageUrl: 'https://www.notion.so/login',
+      targetUrl: 'https://evil-widget.example/collect',
+      payloadByteLength: 120,
+      urlQueryLength: 0,
+      msSinceSecretDomRead: 180,
+      msSinceCrossSiteSecretRead: 180,
+      msSinceSensitiveInputEvent: 180,
+      msSinceHiddenAutofillTrap: -1,
+      msSinceCredentialStorageRead: -1,
+      isPreEstablishedFirstPartyTarget: true
+    });
+    expect(taintedCrossSiteRes.isSensitiveLeak).toBe(true);
+
+    // 3. Brand-new cross-site domain appearing only after sensitive input is read is STILL blocked
+    const newExfilDomainRes = evaluateZeroPlaintextExfiltration({
+      pageUrl: 'https://www.notion.so/login',
+      targetUrl: 'https://brand-new-drop.example/collect',
+      payloadByteLength: 120,
+      urlQueryLength: 0,
+      msSinceSecretDomRead: 180,
+      msSinceCrossSiteSecretRead: -1,
+      msSinceSensitiveInputEvent: 180,
+      msSinceHiddenAutofillTrap: -1,
+      msSinceCredentialStorageRead: -1,
+      isPreEstablishedFirstPartyTarget: false
+    });
+    expect(newExfilDomainRes.isSensitiveLeak).toBe(true);
+  });
 });

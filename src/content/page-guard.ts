@@ -685,6 +685,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   const probedLocalTargets = new Set<string>();
   const reportedTokenHosts = new Set<string>();
   const preSecretAppBundleDomains = new Set<string>();
+  const preSecretObservedDomains = new Set<string>();
   const taintedCrossSiteCallerDomains = new Map<string, number>();
 
   const SRI_HASH_PREFIX_REGEX = /^sha(?:256|384|512)-[A-Za-z0-9+/=_-]{32,}/;
@@ -1605,6 +1606,20 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     if (!isActive('skimmerGuard') && !isActive('tokenExfilWarn')) return true;
 
     const targetDom = getRegistrableDomain(parsedTarget.hostname);
+    // Record cross-site endpoints already contacted by the page BEFORE any sensitive field is ever touched or read
+    // (e.g. first-party observability collectors like Splunk/Datadog/Sentry and media CDNs like pbs.twimg.com).
+    // Once a sensitive field is populated or read, this set freezes so newly-introduced exfil domains can never enter.
+    if (
+      targetDom &&
+      !hasPopulatedSensitiveOnPage &&
+      !hasSecretBeenReadOrKeylogged &&
+      lastDirectSecretDomReadAt === 0 &&
+      lastSensitiveInputEventAt === 0 &&
+      preSecretObservedDomains.size < 32
+    ) {
+      preSecretObservedDomains.add(targetDom);
+    }
+
     // Allow zero-body lazy-loaded static code-split chunks (.js/.css/.wasm/images/fonts) from the app's own
     // pre-bootstrapped multi-chunk static bundle CDN during login/checkout route transitions.
     if (
@@ -1652,6 +1667,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     if (!hasRecentActivity) return true;
 
     const isRelayedOnly = (dDirect < 0 || dDirect > 2_500) && dRelayed >= 0 && dRelayed <= 2_500;
+    const isPreEstablishedFirstPartyTarget =
+      Boolean(targetDom && preSecretObservedDomains.has(targetDom)) &&
+      dCross < 0 &&
+      lastHiddenAutofillTrapAt === 0 &&
+      findUntrustedCrossSiteCallerDomains(getAuthenticCallStack()).length === 0;
 
     const result = evaluateZeroPlaintextExfiltration(
       {
@@ -1666,7 +1686,8 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         msSinceCredentialStorageRead: elapsedSince(lastCredentialStorageReadAt, now),
         isPageExitingWithPopulatedSecret: isExitingNow,
         isRelayedOnlySecretRead: isRelayedOnly,
-        hasValidatedByteRangeHeader
+        hasValidatedByteRangeHeader,
+        isPreEstablishedFirstPartyTarget
       },
       cfg.locale
     );

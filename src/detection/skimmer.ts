@@ -80,6 +80,71 @@ const DIRECT_AV_OR_FONT_PATH_REGEX =
 
 const SIGNED_CDN_PHOTO_PATH_REGEX = /\.(?:jpe?g|png|webp|avif|heic|svg|ico)$/i;
 
+const IMAGE_FORMAT_VALUE_REGEX = /^(?:jpe?g|pjpg|png|webp|avif|gif|heic|heif|svg|ico|auto)$/i;
+const IMAGE_SIZE_NAME_VALUE_REGEX =
+  /^(?:orig|original|large|medium|small|thumb|thumbnail|tiny|normal|mini|bigger|xs|sm|md|lg|xl|2xl|\d{2,4}x\d{2,4})$/i;
+const IMAGE_DIM_NUMERIC_REGEX = /^\d{1,5}(?:\.\d{1,2})?$/;
+const IMAGE_FIT_ENUM_REGEX =
+  /^(?:cover|contain|fill|inside|outside|crop|scale|pad|clip|max|min|format|compress|enhance|faces|entropy|edges|top|bottom|left|right|center|smart|auto|lossy|lossless)(?:,(?:format|compress|enhance|webp|avif))*$/i;
+const IMAGE_SHORT_VERSION_REGEX = /^\d{1,10}(?:\.\d{1,4}){0,2}$/;
+
+/**
+ * Pure-behavioral validator for modern image CDN transform queries (e.g. `?format=jpg&name=large`,
+ * `?format=webp&name=900x900`, `?auto=format&fit=crop&w=800&q=80`, `.jpg?name=small`).
+ * Enforces a strict per-key enum/numeric grammar so arbitrary secret/credential exfiltration
+ * (such as `?format=jpg&d=secret`, `?format=jpg&name=MyPassword123`, or 16-digit card numbers)
+ * can NEVER pass through.
+ */
+function isPureImageTransformQuery(pathname: string, search: string): boolean {
+  if (!search || search.length < 4 || search.length > 160 || search.charCodeAt(0) !== 63) {
+    return false;
+  }
+  const hasPhotoExt = SIGNED_CDN_PHOTO_PATH_REGEX.test(pathname);
+  const pairs = search.slice(1).split('&');
+  if (pairs.length === 0 || pairs.length > 8) return false;
+
+  let hasExplicitImageFormat = false;
+  let hasDimensionOrSizeParam = false;
+
+  for (let i = 0; i < pairs.length; i++) {
+    const pair = pairs[i];
+    if (!pair) continue;
+    const eq = pair.indexOf('=');
+    if (eq <= 0) return false;
+    const key = pair.slice(0, eq).toLowerCase();
+    let val: string;
+    try {
+      val = decodeURIComponent(pair.slice(eq + 1));
+    } catch {
+      return false;
+    }
+    if (!val || val.length > 32) return false;
+
+    if (key === 'format' || key === 'fm' || key === 'f') {
+      if (!IMAGE_FORMAT_VALUE_REGEX.test(val)) return false;
+      hasExplicitImageFormat = true;
+    } else if (key === 'name' || key === 'size' || key === 's') {
+      if (!IMAGE_SIZE_NAME_VALUE_REGEX.test(val)) return false;
+      hasDimensionOrSizeParam = true;
+    } else if (key === 'w' || key === 'width' || key === 'h' || key === 'height' || key === 'q' || key === 'quality' || key === 'dpr') {
+      if (!IMAGE_DIM_NUMERIC_REGEX.test(val)) return false;
+      hasDimensionOrSizeParam = true;
+    } else if (key === 'fit' || key === 'crop' || key === 'auto' || key === 'mode' || key === 'resize') {
+      if (!IMAGE_FIT_ENUM_REGEX.test(val)) return false;
+      if (key === 'auto' && val.toLowerCase().includes('format')) {
+        hasExplicitImageFormat = true;
+      }
+    } else if (key === 'v' || key === 'ver' || key === 'version') {
+      if (!IMAGE_SHORT_VERSION_REGEX.test(val)) return false;
+    } else {
+      // Any unrecognized query key fails closed so skimmers cannot smuggle secrets alongside `?format=jpg`.
+      return false;
+    }
+  }
+
+  return hasExplicitImageFormat || (hasPhotoExt && (hasDimensionOrSizeParam || pairs.length === 1));
+}
+
 function extractPathnameAndQueryFast(rawUrl: string): { pathname: string; search: string } {
   try {
     const u = new URL(rawUrl);
@@ -106,6 +171,9 @@ export function isBenignFirstPartyCdnMediaGet(targetUrl: string): boolean {
   const { pathname, search } = extractPathnameAndQueryFast(targetUrl);
   if (DIRECT_AV_OR_FONT_PATH_REGEX.test(pathname)) return true;
   if (SIGNED_CDN_PHOTO_PATH_REGEX.test(pathname) && /&[^=&#]+=/.test(search)) {
+    return true;
+  }
+  if (isPureImageTransformQuery(pathname, search)) {
     return true;
   }
   return false;
@@ -189,6 +257,7 @@ export interface ZeroPlaintextExfilInput {
   isPageExitingWithPopulatedSecret?: boolean; // Smart delayed-exfil guard: page hiding/unloading after sensitive field was populated
   isRelayedOnlySecretRead?: boolean;   // True when secret-read window came solely from one-shot storage/tab relay rather than direct DOM read
   hasValidatedByteRangeHeader?: boolean; // True when GET request carries RFC-valid numeric `Range: bytes=...` header with 0 body/custom headers
+  isPreEstablishedFirstPartyTarget?: boolean; // True when target domain was already contacted by first-party JS before any sensitive input was touched, with zero untrusted cross-site callers on stack
 }
 
 export interface ZeroPlaintextExfilResult {
@@ -269,6 +338,9 @@ export function evaluateZeroPlaintextExfiltration(
   const justReadSecret = input.msSinceSecretDomRead >= 0 && input.msSinceSecretDomRead <= 2_500;
 
   if (justReadSecret) {
+    if (input.isPreEstablishedFirstPartyTarget) {
+      return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+    }
     if (input.payloadByteLength === 0) {
       if (input.hasValidatedByteRangeHeader && isStreamingMediaSegmentUrl(input.targetUrl)) {
         return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
@@ -295,6 +367,9 @@ export function evaluateZeroPlaintextExfiltration(
   // 3b. Delayed keylogger / page-exit flush: script harvested secret (.value or keystrokes) on this page
   //     and flushes cross-site during pagehide/visibilitychange (spares benign Web Vitals sendBeacon when password was untouched by JS!)
   if (input.isPageExitingWithPopulatedSecret) {
+    if (input.isPreEstablishedFirstPartyTarget) {
+      return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+    }
     if (
       input.payloadByteLength === 0 &&
       ((input.hasValidatedByteRangeHeader && isStreamingMediaSegmentUrl(input.targetUrl)) ||
@@ -316,7 +391,10 @@ export function evaluateZeroPlaintextExfiltration(
 
   // 4. Credential storage / cookie access followed immediately (<= 2.5s) by cross-site data transmission
   if (input.msSinceCredentialStorageRead >= 0 && input.msSinceCredentialStorageRead <= 2_500) {
-    if (input.payloadByteLength === 0 && isStaticMediaOrFontAssetUrl(input.targetUrl)) {
+    if (
+      input.payloadByteLength === 0 &&
+      (isStaticMediaOrFontAssetUrl(input.targetUrl) || isBenignFirstPartyCdnMediaGet(input.targetUrl))
+    ) {
       return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
     }
     return {
