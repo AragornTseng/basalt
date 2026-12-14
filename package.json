@@ -1,6 +1,6 @@
 {
   "name": "basalt",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "private": false,
   "description": "Basalt — Pure behavioral, zero-rule-database, zero-plaintext, zero-telemetry Chrome MV3 security extension blocking malicious runtime website behaviors.",
   "type": "module",
