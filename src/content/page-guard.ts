@@ -49,6 +49,17 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   const SafeJsonParse = JSON.parse;
   const SafeJsonStringify = JSON.stringify;
 
+  // Safe property reader for sandboxed iframes (lacking `allow-same-origin`) where accessing
+  // restricted getters like `navigator.serviceWorker` or `window.cookieStore` throws `SecurityError`.
+  function safeProp<T>(obj: unknown, key: string): T | undefined {
+    if (!obj) return undefined;
+    try {
+      return (obj as Record<string, T>)[key];
+    } catch {
+      return undefined;
+    }
+  }
+
   const nativeSignatureMap = new WeakMap<Function, string>();
   const realmFnProto = (() => {}).constructor.prototype as Function;
   const origFnToString = realmFnProto.toString;
@@ -501,11 +512,12 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
   }
 
-  if (navigator.clipboard) {
-    const origWriteText = navigator.clipboard.writeText?.bind(navigator.clipboard);
+  const navClipboard = safeProp<Clipboard>(navigator, 'clipboard');
+  if (navClipboard) {
+    const origWriteText = navClipboard.writeText?.bind(navClipboard);
     if (origWriteText) {
       try {
-        navigator.clipboard.writeText = cloakAsNative(function (text: string): Promise<void> {
+        navClipboard.writeText = cloakAsNative(function (text: string): Promise<void> {
           const check = evaluateAndSanitizeOutgoingClipboard(String(text ?? ''));
           if (!check.allowed) {
             return Promise.reject(new DOMException('Blocked by Basalt Clipboard Guard', 'NotAllowedError'));
@@ -518,10 +530,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
 
     // Intercept `navigator.clipboard.write([new ClipboardItem(...)])` Blob writes
-    const origWrite = navigator.clipboard.write?.bind(navigator.clipboard);
+    const origWrite = navClipboard.write?.bind(navClipboard);
     if (origWrite) {
       try {
-        navigator.clipboard.write = cloakAsNative(async function (items: ClipboardItems): Promise<void> {
+        navClipboard.write = cloakAsNative(async function (items: ClipboardItems): Promise<void> {
           if (!isActive('clipboardGuard') || !Array.isArray(items)) {
             return origWrite(items);
           }
@@ -552,10 +564,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       }
     }
 
-    const origReadText = navigator.clipboard.readText?.bind(navigator.clipboard);
+    const origReadText = navClipboard.readText?.bind(navClipboard);
     if (origReadText) {
       try {
-        navigator.clipboard.readText = cloakAsNative(function (): Promise<string> {
+        navClipboard.readText = cloakAsNative(function (): Promise<string> {
           if (isActive('clipboardGuard') && SafeDateNow() - lastPasteGestureAt > 5000) {
             emitSignal({
               type: 'CLIPBOARD_SNOOP',
@@ -585,10 +597,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
 
     // Close Async Clipboard `navigator.clipboard.read()` bypass (reads text/HTML/image ClipboardItems without a paste gesture)
-    const origRead = navigator.clipboard.read?.bind(navigator.clipboard);
+    const origRead = navClipboard.read?.bind(navClipboard);
     if (origRead) {
       try {
-        navigator.clipboard.read = cloakAsNative(function (): Promise<ClipboardItems> {
+        navClipboard.read = cloakAsNative(function (): Promise<ClipboardItems> {
           if (isActive('clipboardGuard') && SafeDateNow() - lastPasteGestureAt > 5000) {
             emitSignal({
               type: 'CLIPBOARD_SNOOP',
@@ -2231,14 +2243,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   }
 
   // Modern Chromium Cookie Store API (`window.cookieStore.get` / `getAll`) Zero-Plaintext Credential Sensor
-  const winCookieStore = (
-    window as unknown as {
-      cookieStore?: {
-        get?: (...args: unknown[]) => Promise<unknown>;
-        getAll?: (...args: unknown[]) => Promise<unknown>;
-      };
-    }
-  ).cookieStore;
+  const winCookieStore = safeProp<{
+    get?: (...args: unknown[]) => Promise<unknown>;
+    getAll?: (...args: unknown[]) => Promise<unknown>;
+  }>(window, 'cookieStore');
   if (winCookieStore) {
     const csProto = Object.getPrototypeOf(winCookieStore) as Record<string, unknown> | null;
     const csTarget = csProto && typeof csProto.get === 'function' ? csProto : (winCookieStore as Record<string, unknown>);
@@ -3592,7 +3600,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
   }
 
-  const navGpu = (navigator as unknown as { gpu?: { requestAdapter?: (...a: unknown[]) => Promise<unknown> } }).gpu;
+  const navGpu = safeProp<{ requestAdapter?: (...a: unknown[]) => Promise<unknown> }>(navigator, 'gpu');
   if (navGpu && typeof navGpu.requestAdapter === 'function') {
     const origReqAdapter = navGpu.requestAdapter.bind(navGpu);
     try {
@@ -3825,7 +3833,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
   }
 
-  const navKeyboard = (navigator as unknown as { keyboard?: { lock?: (keys?: string[]) => Promise<void> } }).keyboard;
+  const navKeyboard = safeProp<{ lock?: (keys?: string[]) => Promise<void> }>(navigator, 'keyboard');
   if (navKeyboard && typeof navKeyboard.lock === 'function') {
     const origKbLock = navKeyboard.lock.bind(navKeyboard);
     try {
@@ -3918,7 +3926,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     ['serial', 'requestPort', 'WebSerial'],
     ['bluetooth', 'requestDevice', 'WebBluetooth']
   ] as const) {
-    const apiObj = navHw[apiName];
+    const apiObj = safeProp<{
+      requestDevice?: (...a: unknown[]) => Promise<unknown>;
+      requestPort?: (...a: unknown[]) => Promise<unknown>;
+    }>(navHw, apiName);
     const fn = apiObj?.[methodName];
     if (apiObj && typeof fn === 'function') {
       const origHwFn = fn.bind(apiObj);
@@ -4061,11 +4072,12 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   }
 
   // Coerced Screen-Recording (`getDisplayMedia`) & Camera/Mic (`getUserMedia`) Hijack Guard
-  if (navigator.mediaDevices) {
-    const origGetDisplay = navigator.mediaDevices.getDisplayMedia?.bind(navigator.mediaDevices);
+  const navMediaDevices = safeProp<MediaDevices>(navigator, 'mediaDevices');
+  if (navMediaDevices) {
+    const origGetDisplay = navMediaDevices.getDisplayMedia?.bind(navMediaDevices);
     if (origGetDisplay) {
       try {
-        navigator.mediaDevices.getDisplayMedia = cloakAsNative(function (
+        navMediaDevices.getDisplayMedia = cloakAsNative(function (
           constraints?: DisplayMediaStreamOptions
         ): Promise<MediaStream> {
           if (isActive('overlayHijack')) {
@@ -4101,10 +4113,10 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       }
     }
 
-    const origGetUserMedia = navigator.mediaDevices.getUserMedia?.bind(navigator.mediaDevices);
+    const origGetUserMedia = navMediaDevices.getUserMedia?.bind(navMediaDevices);
     if (origGetUserMedia) {
       try {
-        navigator.mediaDevices.getUserMedia = cloakAsNative(function (
+        navMediaDevices.getUserMedia = cloakAsNative(function (
           constraints?: MediaStreamConstraints
         ): Promise<MediaStream> {
           if (isActive('overlayHijack')) {
@@ -4138,10 +4150,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     }
   }
 
-  if (navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
-    const origSwRegister = navigator.serviceWorker.register.bind(navigator.serviceWorker);
+  const navServiceWorker = safeProp<ServiceWorkerContainer>(navigator, 'serviceWorker');
+  if (navServiceWorker && typeof navServiceWorker.register === 'function') {
+    const origSwRegister = navServiceWorker.register.bind(navServiceWorker);
     try {
-      navigator.serviceWorker.register = cloakAsNative(function (
+      navServiceWorker.register = cloakAsNative(function (
         scriptURL: string | URL,
         options?: RegistrationOptions
       ): Promise<ServiceWorkerRegistration> {
@@ -4216,18 +4229,22 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     return true;
   }
 
-  const origPushState = history.pushState.bind(history);
-  history.pushState = cloakAsNative(function (...args: Parameters<typeof origPushState>): void {
-    if (!allowHistoryMutation()) return;
-    return origPushState(...args);
-  }, 'pushState');
+  try {
+    const origPushState = history.pushState.bind(history);
+    history.pushState = cloakAsNative(function (...args: Parameters<typeof origPushState>): void {
+      if (!allowHistoryMutation()) return;
+      return origPushState(...args);
+    }, 'pushState');
 
-  // `history.replaceState` mutates the current entry in-place without adding Back-Button entries
-  // (used at 30-60fps by map panning, scroll-position restoration, and media scrubbers).
-  const origReplaceState = history.replaceState.bind(history);
-  history.replaceState = cloakAsNative(function (...args: Parameters<typeof origReplaceState>): void {
-    return origReplaceState(...args);
-  }, 'replaceState');
+    // `history.replaceState` mutates the current entry in-place without adding Back-Button entries
+    // (used at 30-60fps by map panning, scroll-position restoration, and media scrubbers).
+    const origReplaceState = history.replaceState.bind(history);
+    history.replaceState = cloakAsNative(function (...args: Parameters<typeof origReplaceState>): void {
+      return origReplaceState(...args);
+    }, 'replaceState');
+  } catch {
+    // Ignore in restricted/sandboxed contexts
+  }
 
   let lastClickTarget: Element | null = null;
   let lastClickAt = 0;
@@ -4998,8 +5015,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   // Chromium Navigation API (`window.navigation.navigate`) Guard:
   // Blocks dangerous OS protocols, post-secret-read URL exfiltration, and video/body Tab-Under redirects
   // while 100% preserving same-site SPA routing & intentional OAuth/checkout navigations.
-  const winNav = (window as unknown as { navigation?: { navigate?: (url: string, options?: unknown) => unknown } })
-    .navigation;
+  const winNav = safeProp<{ navigate?: (url: string, options?: unknown) => unknown }>(window, 'navigation');
   if (winNav && typeof winNav.navigate === 'function') {
     const navProto = Object.getPrototypeOf(winNav) as { navigate?: (url: string, options?: unknown) => unknown } | null;
     const targetObj = navProto && typeof navProto.navigate === 'function' ? navProto : winNav;
