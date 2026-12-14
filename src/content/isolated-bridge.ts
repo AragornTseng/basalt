@@ -324,16 +324,30 @@ import { ShadowWarningBanner } from './shadow-banner';
       return el.shadowRoot || null;
     }
 
+    const DOWNLOAD_CTA_BUTTON_REGEX =
+      /(\b(?:download|install|update\s*now|upgrade\s*now|get\s*update|run\s*installer)\b|立即下載|下載更新|立即更新|安裝更新|下載安裝|下載解碼|下載播放|下載修復)/i;
+
+    function hasExplicitDownloadTriggerInRoot(root: ParentNode): boolean {
+      const dlSelector =
+        'a[download], a[href*=".exe"], a[href*=".zip"], a[href*=".msi"], a[href*=".apk"], a[href*=".dmg"], a[href*=".pkg"], a[href*=".hta"], a[href*=".scr"], a[href*=".iso"]';
+      if (root.querySelector(dlSelector)) return true;
+      const buttons = root.querySelectorAll('button, [role="button"], input[type="button"], a[href]');
+      for (let i = 0; i < Math.min(buttons.length, 16); i++) {
+        const b = buttons[i] as HTMLElement;
+        const label = `${b.getAttribute('aria-label') || ''} ${(b.textContent || '').slice(0, 64)}`;
+        if (DOWNLOAD_CTA_BUTTON_REGEX.test(label)) return true;
+      }
+      return false;
+    }
+
     function extractElementAndShadowText(el: HTMLElement): { text: string; hasDownloadAction: boolean } {
       let text = (el.textContent || '').trim();
-      const dlSelector =
-        'a[download], a[href*=".exe"], a[href*=".zip"], a[href*=".msi"], a[href*=".apk"], a[href*=".dmg"], a[href*=".hta"], button';
-      let hasDownloadAction = Boolean(el.querySelector(dlSelector));
+      let hasDownloadAction = hasExplicitDownloadTriggerInRoot(el);
 
       const sr = getOpenOrClosedShadow(el);
       if (sr) {
         text = `${text} ${(sr.textContent || '').trim()}`.trim();
-        if (!hasDownloadAction) hasDownloadAction = Boolean(sr.querySelector(dlSelector));
+        if (!hasDownloadAction) hasDownloadAction = hasExplicitDownloadTriggerInRoot(sr);
       }
 
       const children = el.children;
@@ -344,7 +358,7 @@ import { ShadowWarningBanner } from './shadow-banner';
           const csr = getOpenOrClosedShadow(child);
           if (csr) {
             text = `${text} ${(csr.textContent || '').trim()}`.trim();
-            if (!hasDownloadAction) hasDownloadAction = Boolean(csr.querySelector(dlSelector));
+            if (!hasDownloadAction) hasDownloadAction = hasExplicitDownloadTriggerInRoot(csr);
           }
         }
       }

@@ -23,7 +23,7 @@ const SENSITIVE_AUTOCOMPLETE = new Set([
 ]);
 
 const SENSITIVE_FIELD_ATTR_REGEX =
-  /(passw|passwd|(?:^|[^a-z0-9])(?:pwd|cvv|cvc|csc|otp|totp|2fa|mfa|ssn)(?:$|[^a-z0-9])|(?:^|\s)card(?:\s|$)|(?:inp|input|pay|credit|debit)[_-]?card|(?:card|cc)[_-]?(?:num|no|cvv|cvc|csc)|(?:otp|totp|2fa|mfa|verify|verification|auth|security|sms|pin)[_-]?code|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key|(?:api|secret|access)[_-]?(?:key|token)|passport(?:[_-]?(?:no|num|id|number))?|national[_-]?id|id[_-]?card|bank[_-]?account|卡號|信用卡|安全碼|末三碼|密碼|驗證碼|動態密碼|助記詞|私鑰|金鑰|身分證|身份證|健保卡號|居留證號|護照號碼|銀行帳號|金融卡號|匯款帳號|轉帳帳號)/i;
+  /(passw|passwd|(?:^|[^a-z0-9])(?:pwd|cvv|cvc|csc|otp|totp|2fa|mfa|ssn)(?:$|[^a-z0-9])|card\s*(?:number|num|no|#)|(?:inp|input|pay|credit|debit)[_-]?card|(?:card|cc)[_-]?(?:num|no|number|cvv|cvc|csc)|(?:otp|totp|2fa|mfa|verify|verification|auth|security|sms|pin)[_-]?code|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key|(?:api|secret|access)[_-]?(?:key|token)|passport(?:[_-]?(?:no|num|id|number))?|national[_-]?id|id[_-]?card|bank[_-]?account|卡號|信用卡|安全碼|末三碼|密碼|驗證碼|動態密碼|助記詞|私鑰|金鑰|身分證|身份證|健保卡號|居留證號|護照號碼|銀行帳號|金融卡號|匯款帳號|轉帳帳號)/i;
 
 const CREDENTIAL_STORAGE_KEY_REGEX = /(token|auth|session|jwt|sid|bearer|refresh)/i;
 
@@ -67,6 +67,7 @@ const NON_SECRET_IDENTITY_AUTOCOMPLETE = new Set([
 const ACCOUNT_RECOVERY_LOOKUP_HINT_REGEX =
   /(?:(?:reset|forgot|recover)[_-]?passw(?:ord)?[_-]?(?:email|user|username|login|account|phone|query)|電子郵件|電話|用戶名稱|使用者名稱|\b(?:email|phone|username)\b)/i;
 const EXPLICIT_SECRET_PROMPT_REGEX = /(?:新密碼|輸入密碼|確認密碼|new\s*password|enter\s*password|confirm\s*password)/i;
+const NON_CREDENTIAL_CAPTCHA_INPUT_REGEX = /(?:\b(?:captcha|recaptcha|hcaptcha|turnstile)\b|圖形驗證)/i;
 
 const STATIC_MEDIA_OR_FONT_PATH_REGEX =
   /\.(?:jpe?g|webp|avif|heic|mp4|m4s|m4v|m4a|webm|ts|m3u8|mpd|aac|mp3|ogg|opus|woff2?|ttf|otf)$/i;
@@ -77,7 +78,7 @@ const STREAMING_MEDIA_SEGMENT_PATH_REGEX =
 const DIRECT_AV_OR_FONT_PATH_REGEX =
   /\.(?:mp4|m4s|m4v|m4a|webm|m3u8|mpd|aac|mp3|ogg|opus|woff2?|ttf|otf)$/i;
 
-const SIGNED_CDN_PHOTO_PATH_REGEX = /\.(?:jpe?g|webp|avif|heic)$/i;
+const SIGNED_CDN_PHOTO_PATH_REGEX = /\.(?:jpe?g|png|webp|avif|heic|svg|ico)$/i;
 
 function extractPathnameAndQueryFast(rawUrl: string): { pathname: string; search: string } {
   try {
@@ -133,6 +134,9 @@ export function isSensitiveFieldMetadata(meta: FieldMetadata): boolean {
   }
 
   const descriptor = `${meta.name} ${meta.id} ${meta.placeholder} ${meta.ariaLabel}`;
+  if (NON_CREDENTIAL_CAPTCHA_INPUT_REGEX.test(descriptor)) {
+    return false;
+  }
   if (!SENSITIVE_FIELD_ATTR_REGEX.test(descriptor)) {
     return false;
   }
@@ -216,8 +220,17 @@ export function evaluateZeroPlaintextExfiltration(
     return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
   }
 
-  // 1. Cross-site external script directly accessed sensitive input getter within last 120s
+  // 1. Cross-site external script directly accessed sensitive input getter
+  //    (Still exempts zero-body validated byte-range MSE media chunks and multi-param signed CDN media/font GETs
+  //     so third-party SDK keyboard listeners can never break page photo/video rendering)
   if (input.msSinceCrossSiteSecretRead >= 0 && input.msSinceCrossSiteSecretRead <= 120_000) {
+    if (
+      input.payloadByteLength === 0 &&
+      ((input.hasValidatedByteRangeHeader && isStreamingMediaSegmentUrl(input.targetUrl)) ||
+        isBenignFirstPartyCdnMediaGet(input.targetUrl))
+    ) {
+      return { isSensitiveLeak: false, isTokenLeak: false, targetUrl: input.targetUrl, reason: '' };
+    }
     return {
       isSensitiveLeak: true,
       isTokenLeak: false,

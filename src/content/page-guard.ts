@@ -273,14 +273,27 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   // =========================================================================
   const PASTE_UI_HINT_REGEX = /(\b(?:paste|clipboard)\b|貼上|剪貼簿)/i;
   let lastPasteGestureAt = 0;
+  let lastCopyGestureAt = 0;
   document.addEventListener('paste', () => {
     lastPasteGestureAt = SafeDateNow();
+  }, true);
+  document.addEventListener('copy', () => {
+    lastCopyGestureAt = SafeDateNow();
+  }, true);
+  document.addEventListener('cut', () => {
+    lastCopyGestureAt = SafeDateNow();
   }, true);
   document.addEventListener(
     'keydown',
     (ev: KeyboardEvent) => {
-      if (ev.isTrusted && ((ev.ctrlKey || ev.metaKey) && (ev.key === 'v' || ev.key === 'V') || (ev.shiftKey && ev.key === 'Insert'))) {
+      if (!ev.isTrusted) return;
+      if (((ev.ctrlKey || ev.metaKey) && (ev.key === 'v' || ev.key === 'V')) || (ev.shiftKey && ev.key === 'Insert')) {
         lastPasteGestureAt = SafeDateNow();
+      } else if (
+        ((ev.ctrlKey || ev.metaKey) && (ev.key === 'c' || ev.key === 'C' || ev.key === 'x' || ev.key === 'X')) ||
+        (ev.ctrlKey && ev.key === 'Insert')
+      ) {
+        lastCopyGestureAt = SafeDateNow();
       }
     },
     true
@@ -289,9 +302,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     'pointerdown',
     (ev: PointerEvent) => {
       if (!ev.isTrusted || !(ev.target instanceof Element)) return;
-      const ctrl = ev.target.closest('button, [role="button"], [role="menuitem"], [data-testid]');
-      if (!ctrl) return;
-      const hint = `${ctrl.id || ''} ${ctrl.getAttribute('aria-label') || ''} ${ctrl.getAttribute('title') || ''} ${ctrl.getAttribute('data-testid') || ''} ${(ctrl.textContent || '').slice(0, 48)}`;
+      const ctrl =
+        ev.target.closest('button, [role="button"], [role="menuitem"], [role="option"], li, a, [data-testid]') ||
+        ev.target;
+      const shortText = (ctrl.textContent || '').trim();
+      const hint = `${ctrl.id || ''} ${ctrl.getAttribute('aria-label') || ''} ${ctrl.getAttribute('title') || ''} ${ctrl.getAttribute('data-testid') || ''} ${shortText.length <= 48 ? shortText : ''}`;
       if (PASTE_UI_HINT_REGEX.test(hint)) {
         lastPasteGestureAt = SafeDateNow();
       }
@@ -332,20 +347,25 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     if (!isActive('clipboardGuard')) return { allowed: true, finalText: rawText };
 
     const userSelectedText = window.getSelection ? String(window.getSelection() || '') : '';
+    const isActiveSelectionCopy =
+      lastCopyGestureAt === 0 || SafeDateNow() - lastCopyGestureAt <= 1500;
 
-    // A. Behavioral Clipboard Swapping (selected identifier A, script tries to write identifier B)
-    const swapRes = analyzeClipboardSwap(userSelectedText, rawText, cfg.locale);
-    if (swapRes.isSwapped) {
-      emitSignal({
-        type: 'CLIPBOARD_SWAP',
-        score: swapRes.score,
-        severity: 'high',
-        title: swapRes.title,
-        summary: swapRes.summary,
-        technicalDetail: swapRes.technicalDetail,
-        actionTaken: 'blocked'
-      });
-      return { allowed: false, finalText: '' };
+    // A. Behavioral Clipboard Swapping (selected identifier A during copy gesture, script tries to write identifier B)
+    //    Ignore stale selections left behind earlier on the page when dragging cards (`dragstart`) or clicking a separate row's Copy button!
+    if (isActiveSelectionCopy && userSelectedText) {
+      const swapRes = analyzeClipboardSwap(userSelectedText, rawText, cfg.locale);
+      if (swapRes.isSwapped) {
+        emitSignal({
+          type: 'CLIPBOARD_SWAP',
+          score: swapRes.score,
+          severity: 'high',
+          title: swapRes.title,
+          summary: swapRes.summary,
+          technicalDetail: swapRes.technicalDetail,
+          actionTaken: 'blocked'
+        });
+        return { allowed: false, finalText: '' };
+      }
     }
 
     // B. Silent Hidden Unicode Control / Bidi Sanitizer
@@ -664,27 +684,78 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   let autofillTrapReported = false;
   const probedLocalTargets = new Set<string>();
   const reportedTokenHosts = new Set<string>();
+  const preSecretAppBundleDomains = new Set<string>();
+  const taintedCrossSiteCallerDomains = new Map<string, number>();
 
   const SRI_HASH_PREFIX_REGEX = /^sha(?:256|384|512)-[A-Za-z0-9+/=_-]{32,}/;
   const STACK_HTTP_URL_REGEX = /https?:\/\/[^\s):]+/gi;
+  const APP_STATIC_CHUNK_PATH_REGEX =
+    /\.(?:m?js|css|wasm|json|map|woff2?|ttf|otf|jpe?g|png|webp|avif|heic|svg|ico|mp4|m4s|webm|m3u8|mp3|aac|ogg)$/i;
+
+  function refreshPreSecretAppBundleDomains(): void {
+    if (hasSecretBeenReadOrKeylogged || hasPopulatedSensitiveOnPage) return;
+    const domainCounts = new Map<string, number>();
+    try {
+      const scripts = document.scripts;
+      const sLimit = scripts ? Math.min(scripts.length, 250) : 0;
+      for (let i = 0; i < sLimit; i++) {
+        const rawSrc = scripts[i].getAttribute('src') || scripts[i].src || '';
+        if (!rawSrc) continue;
+        try {
+          const p = new SafeURL(rawSrc, document.baseURI || location.href);
+          if ((p.protocol === 'http:' || p.protocol === 'https:') && !isSameSite(location.href, p.href)) {
+            const dom = getRegistrableDomain(p.hostname);
+            if (dom) domainCounts.set(dom, (domainCounts.get(dom) || 0) + 1);
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      const links = document.querySelectorAll?.(
+        'link[rel="stylesheet"][href], link[rel="modulepreload"][href], link[rel="preload"][as="script"][href]'
+      );
+      if (links) {
+        for (let i = 0; i < Math.min(links.length, 120); i++) {
+          const href = links[i].getAttribute('href') || '';
+          if (!href) continue;
+          try {
+            const p = new SafeURL(href, document.baseURI || location.href);
+            if ((p.protocol === 'http:' || p.protocol === 'https:') && !isSameSite(location.href, p.href)) {
+              const dom = getRegistrableDomain(p.hostname);
+              if (dom) domainCounts.set(dom, (domainCounts.get(dom) || 0) + 1);
+            }
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      for (const [dom, count] of domainCounts.entries()) {
+        if (count >= 3 && preSecretAppBundleDomains.size < 16) {
+          preSecretAppBundleDomains.add(dom);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
 
   /**
    * Distinguishes untrusted third-party cross-site script callers from the page's own
-   * cryptographically SRI-pinned bundles or sole dedicated CORS static application bundle host.
+   * cryptographically SRI-pinned bundles or multi-chunk application static bundle CDNs.
    */
-  function hasUntrustedCrossSiteCaller(stack: string): boolean {
-    if (!hasCrossSiteCallerInStack(stack, location.href)) return false;
+  function findUntrustedCrossSiteCallerDomains(stack: string): string[] {
+    if (!hasCrossSiteCallerInStack(stack, location.href)) return [];
     const matches = stack.match(STACK_HTTP_URL_REGEX);
-    if (!matches) return false;
+    if (!matches) return [];
+
+    refreshPreSecretAppBundleDomains();
 
     const sriOrigins = new Set<string>();
-    let sameSiteExternalScripts = 0;
-    let totalExternalScripts = 0;
-    const corsExternalDomains = new Map<string, number>();
+    const docBundleCounts = new Map<string, number>();
 
     try {
       const scripts = document.scripts;
-      const limit = scripts ? Math.min(scripts.length, 80) : 0;
+      const limit = scripts ? Math.min(scripts.length, 250) : 0;
       for (let i = 0; i < limit; i++) {
         const s = scripts[i];
         const rawSrc = s.getAttribute('src') || s.src || '';
@@ -696,22 +767,19 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
           continue;
         }
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
-        totalExternalScripts++;
         const integrity = (s.getAttribute('integrity') || '').trim();
         if (integrity && SRI_HASH_PREFIX_REGEX.test(integrity)) {
           sriOrigins.add(parsed.origin);
         }
-        if (isSameSite(location.href, parsed.href)) {
-          sameSiteExternalScripts++;
-        } else if (s.hasAttribute('crossorigin')) {
+        if (!isSameSite(location.href, parsed.href)) {
           const dom = getRegistrableDomain(parsed.hostname);
-          if (dom) corsExternalDomains.set(dom, (corsExternalDomains.get(dom) || 0) + 1);
+          if (dom) docBundleCounts.set(dom, (docBundleCounts.get(dom) || 0) + 1);
         }
       }
 
       const preloads = document.querySelectorAll?.('link[rel="preload"][as="script"][integrity], link[rel="modulepreload"][integrity]');
       if (preloads) {
-        for (let i = 0; i < Math.min(preloads.length, 40); i++) {
+        for (let i = 0; i < Math.min(preloads.length, 60); i++) {
           const lnk = preloads[i];
           const href = lnk.getAttribute('href') || '';
           const integrity = (lnk.getAttribute('integrity') || '').trim();
@@ -728,38 +796,36 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       // Ignore DOM inspection errors
     }
 
-    // Recognize the page's dominant CORS application bundle CDN (e.g. an SPA loading 20+ CORS scripts from its
-    // static asset domain alongside 1-2 embedded verification/payment widget scripts) without hardcoding any domain.
-    let solePrimaryBundleDomain = '';
-    if (sameSiteExternalScripts === 0 && totalExternalScripts > 0 && corsExternalDomains.size > 0) {
-      let topDom = '';
-      let topCount = 0;
-      for (const [dom, count] of corsExternalDomains.entries()) {
-        if (count > topCount) {
-          topDom = dom;
-          topCount = count;
-        }
-      }
-      if (topCount >= 3 && topCount / totalExternalScripts >= 0.65) {
-        solePrimaryBundleDomain = topDom;
-      }
-    }
-
+    const untrustedDomains: string[] = [];
     for (const rawUrl of matches) {
       if (isSameSite(location.href, rawUrl)) continue;
       let callerParsed: URL;
       try {
         callerParsed = new SafeURL(rawUrl);
       } catch {
-        return true;
-      }
-      if (sriOrigins.has(callerParsed.origin)) continue;
-      if (solePrimaryBundleDomain && getRegistrableDomain(callerParsed.hostname) === solePrimaryBundleDomain) {
+        untrustedDomains.push('unknown');
         continue;
       }
-      return true;
+      if (sriOrigins.has(callerParsed.origin)) continue;
+      const callerDom = getRegistrableDomain(callerParsed.hostname);
+      if (callerDom && (preSecretAppBundleDomains.has(callerDom) || (docBundleCounts.get(callerDom) || 0) >= 3)) {
+        continue;
+      }
+      untrustedDomains.push(callerDom || callerParsed.hostname);
     }
-    return false;
+    return untrustedDomains;
+  }
+
+  function recordUntrustedCallerTaint(stack: string, now: number): boolean {
+    const domains = findUntrustedCrossSiteCallerDomains(stack);
+    if (domains.length === 0) return false;
+    lastCrossSiteSecretReadAt = now;
+    for (const d of domains) {
+      if (taintedCrossSiteCallerDomains.size < 32) {
+        taintedCrossSiteCallerDomains.set(d, now);
+      }
+    }
+    return true;
   }
 
   function getDeepActiveInput(): SensitiveControlElement | null {
@@ -792,8 +858,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
               lastDirectSecretDomReadAt = now;
               hasSecretBeenReadOrKeylogged = true;
               const stack = getAuthenticCallStack();
-              if (hasUntrustedCrossSiteCaller(stack)) {
-                lastCrossSiteSecretReadAt = now;
+              if (recordUntrustedCallerTaint(stack, now)) {
                 hasCrossSiteKeyloggerTaint = true;
               }
             }
@@ -837,10 +902,15 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         isSensitiveFieldMetadata(extractFieldMeta(this))
       ) {
         const stack = getAuthenticCallStack();
-        if (hasUntrustedCrossSiteCaller(stack)) {
+        const untrusted = findUntrustedCrossSiteCallerDomains(stack);
+        if (untrusted.length > 0) {
           hasCrossSiteKeyloggerTaint = true;
+          const now = SafeDateNow();
+          for (const d of untrusted) {
+            if (taintedCrossSiteCallerDomains.size < 32) taintedCrossSiteCallerDomains.set(d, now);
+          }
           if (hasPopulatedSensitiveOnPage) {
-            lastCrossSiteSecretReadAt = SafeDateNow();
+            lastCrossSiteSecretReadAt = now;
           }
         }
       }
@@ -892,9 +962,11 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   }
 
   function recordDirectSensitiveElementRead(el: SensitiveControlElement): void {
+    refreshPreSecretAppBundleDomains();
     const now = SafeDateNow();
     const stack = getAuthenticCallStack();
-    const untrustedCrossSite = hasUntrustedCrossSiteCaller(stack);
+    const untrustedDomains = findUntrustedCrossSiteCallerDomains(stack);
+    const untrustedCrossSite = untrustedDomains.length > 0;
     const prevReads = directReadsSinceInput.get(el) || 0;
     directReadsSinceInput.set(el, prevReads + 1);
     const userRecentlyInteracted =
@@ -905,6 +977,9 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       hasSecretBeenReadOrKeylogged = true;
       if (untrustedCrossSite) {
         lastCrossSiteSecretReadAt = now;
+        for (const d of untrustedDomains) {
+          if (taintedCrossSiteCallerDomains.size < 32) taintedCrossSiteCallerDomains.set(d, now);
+        }
       }
     }
   }
@@ -993,6 +1068,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     const meta = extractFieldMeta(el);
     if (!isSensitiveFieldMetadata(meta)) return;
 
+    refreshPreSecretAppBundleDomains();
     const now = SafeDateNow();
     snapshotFormAction(el);
     directReadsSinceInput.set(el, 0);
@@ -1500,11 +1576,31 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
     if (!isActive('skimmerGuard') && !isActive('tokenExfilWarn')) return true;
 
+    const targetDom = getRegistrableDomain(parsedTarget.hostname);
+    // Allow zero-body lazy-loaded static code-split chunks (.js/.css/.wasm/images/fonts) from the app's own
+    // pre-bootstrapped multi-chunk static bundle CDN during login/checkout route transitions.
+    if (
+      payloadByteLength === 0 &&
+      targetDom &&
+      preSecretAppBundleDomains.has(targetDom) &&
+      APP_STATIC_CHUNK_PATH_REGEX.test(parsedTarget.pathname)
+    ) {
+      return true;
+    }
+
     const now = SafeDateNow();
     const effectiveSecretReadAt = getEffectiveSecretDomReadAt();
     const dDirect = elapsedSince(lastDirectSecretDomReadAt, now);
     const dRelayed = elapsedSince(lastRelayedSecretReadAt, now);
-    const dCross = elapsedSince(lastCrossSiteSecretReadAt, now);
+    const rawCrossElapsed = elapsedSince(lastCrossSiteSecretReadAt, now);
+    const targetTaintedAt = targetDom ? taintedCrossSiteCallerDomains.get(targetDom) || 0 : 0;
+    const isTargetTaintedCaller =
+      (targetTaintedAt > 0 && now - targetTaintedAt <= 120_000) ||
+      taintedCrossSiteCallerDomains.has('unknown');
+    // Enforce the full 120s cross-site caller lockout against the untrusted script's own domain (and for 3.5s globally),
+    // preventing an unrelated third-party UI/analytics keyboard listener from breaking other domains for 2 minutes.
+    const dCross =
+      rawCrossElapsed >= 0 && (isTargetTaintedCaller || rawCrossElapsed <= 3_500) ? rawCrossElapsed : -1;
     const recentSecretHarvest =
       (dDirect >= 0 && dDirect <= 120_000) || (dCross >= 0 && dCross <= 120_000);
     const isExitingNow =
@@ -1531,7 +1627,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         payloadByteLength,
         urlQueryLength: parsedTarget.search.length,
         msSinceSecretDomRead: elapsedSince(effectiveSecretReadAt, now),
-        msSinceCrossSiteSecretRead: elapsedSince(lastCrossSiteSecretReadAt, now),
+        msSinceCrossSiteSecretRead: dCross,
         msSinceSensitiveInputEvent: elapsedSince(lastSensitiveInputEventAt, now),
         msSinceHiddenAutofillTrap: elapsedSince(lastHiddenAutofillTrapAt, now),
         msSinceCredentialStorageRead: elapsedSince(lastCredentialStorageReadAt, now),
@@ -3958,6 +4054,14 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   let historyCallsInWindow = 0;
   let historyWindowStart = 0;
   let historyStuffingReported = false;
+  const resetHistoryBurstOnTrustedGesture = (ev: Event): void => {
+    if (ev.isTrusted) {
+      historyCallsInWindow = 0;
+      historyWindowStart = SafeDateNow();
+    }
+  };
+  window.addEventListener('pointerdown', resetHistoryBurstOnTrustedGesture, true);
+  window.addEventListener('keydown', resetHistoryBurstOnTrustedGesture, true);
 
   function allowHistoryMutation(): boolean {
     if (!isActive('runtimeIsolation')) return true;
@@ -3967,7 +4071,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       historyWindowStart = now;
     }
     historyCallsInWindow++;
-    if (historyCallsInWindow > 15) {
+    if (historyCallsInWindow > 25) {
       if (!historyStuffingReported) {
         historyStuffingReported = true;
         emitSignal({
@@ -3980,7 +4084,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
             '網頁短時間內連續塞入大量瀏覽紀錄試圖鎖死返回鍵，已自動攔截多餘紀錄。',
             'Website flooded history.pushState entries to trap your Back button. Excess entries were dropped.'
           ),
-          technicalDetail: 'Capped excessive history.pushState/replaceState burst (>15/sec)',
+          technicalDetail: 'Capped excessive un-interacted history.pushState burst (>25/sec)',
           actionTaken: 'blocked',
           silentUi: true
         });
@@ -4005,6 +4109,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
   let lastClickTarget: Element | null = null;
   let lastClickAt = 0;
+  let lastClickWasTrusted = false;
   let lastClickedCrossSiteAnchor = false;
   let recentWindowOpenCount = 0;
   let windowOpenResetAt = 0;
@@ -4039,11 +4144,38 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     if (ev.target instanceof Element) snapshotAnchor(ev.target);
   }, true);
 
+  function rectOverlapsVisibleVideo(rect: DOMRect): boolean {
+    const videos = document.querySelectorAll?.('video');
+    if (!videos || videos.length === 0) return false;
+    for (let i = 0; i < Math.min(videos.length, 16); i++) {
+      const vr = videos[i].getBoundingClientRect();
+      if (vr.width < 120 || vr.height < 80) continue;
+      const ix = Math.max(0, Math.min(rect.right, vr.right) - Math.max(rect.left, vr.left));
+      const iy = Math.max(0, Math.min(rect.bottom, vr.bottom) - Math.max(rect.top, vr.top));
+      if (ix * iy >= vr.width * vr.height * 0.25) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function isTransparentGlassAnchor(anchor: HTMLAnchorElement): boolean {
     const style = window.getComputedStyle(anchor);
     if (style.position !== 'fixed' && style.position !== 'absolute') return false;
     const rect = anchor.getBoundingClientRect();
     if (rect.width < 140 || rect.height < 100) return false;
+
+    const vw = Math.max(window.innerWidth || 1, 1);
+    const vh = Math.max(window.innerHeight || 1, 1);
+    const visW = Math.max(0, Math.min(vw, rect.right) - Math.max(0, rect.left));
+    const visH = Math.max(0, Math.min(vh, rect.bottom) - Math.max(0, rect.top));
+    const viewportRatio = (visW * visH) / (vw * vh);
+    // Preserve standard Tailwind / Bootstrap `.stretched-link` / social link-preview cards (`position: absolute; inset: 0`)
+    // that neither blanket >= 35% of the viewport nor sit on top of a `<video>` player!
+    if (viewportRatio < 0.35 && !rectOverlapsVisibleVideo(rect)) {
+      return false;
+    }
+
     const opacity = parseFloat(style.opacity || '1');
     if (opacity <= 0.1) return true;
     const hasText = (anchor.textContent || '').trim().length > 0;
@@ -4057,6 +4189,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     const target = ev.target instanceof Element ? ev.target : null;
     lastClickTarget = target;
     lastClickAt = SafeDateNow();
+    lastClickWasTrusted = Boolean(ev.isTrusted);
     lastClickedCrossSiteAnchor = false;
 
     // v1.4.0 / v1.8.2 Hidden / Transparent `<input type="file" webkitdirectory>` Directory Harvesting Guard
@@ -4256,10 +4389,13 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   const STRUCTURAL_AUTH_OR_SHARE_URL_REGEX =
     /(?:[?&](?:client_id|redirect_uri|response_type|code_challenge|openid|oauth_token|scope)=|\/(?:oauth2?|authorize|signin|login|auth|sso|checkout|pay|payment|billing|sharer|share|intent|emap|ecmap|cvsmap|storemap|store[-_]?picker|linepay|ecpay|newebpay|maps?|invoice|receipt|tracking|calendar|support)\b)/i;
 
-  // Distinguishes an intentional compact `<button>` (e.g. OAuth Login / Pay / Share) from video-player controls or page layout containers
+  // Distinguishes an intentional compact UI button / menu item (e.g. OAuth Login / Pay / Share / Open Link / CVS Store Picker)
+  // from video-player controls or broad page layout containers
   function isCompactNonMediaInteractiveButton(target: Element | null): boolean {
     if (!target) return false;
-    const btn = target.closest?.('button, [role="button"], input[type="button"], input[type="submit"]');
+    const btn = target.closest?.(
+      'button, [role="button"], [role="menuitem"], [role="link"], [role="option"], [role="tab"], input[type="button"], input[type="submit"], summary'
+    );
     if (!btn || btn.closest?.('a[href]')) return false;
 
     const descriptor = `${btn.id || ''} ${btn.className || ''} ${btn.getAttribute('aria-label') || ''} ${(btn.textContent || '').slice(0, 80)}`;
@@ -4269,7 +4405,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     // (without falsely rejecting checkout/OAuth buttons merely placed beside a sibling preview `<video>`!)
     if (btn.querySelector?.('video')) return false;
     const rect = btn.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0 || rect.width > 460 || rect.height > 120) return false;
+    if (rect.width <= 0 || rect.height <= 0 || rect.width > 520 || rect.height > 140) return false;
 
     const videos = document.querySelectorAll?.('video');
     if (videos && videos.length > 0) {
@@ -4340,7 +4476,7 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       recentWindowOpenCount++;
 
       const isCrossSite = Boolean(absUrl && !isSameSite(location.href, absUrl));
-      const withinUserClick = now - lastClickAt < 1500;
+      const withinUserClick = lastClickWasTrusted && now - lastClickAt < 3500;
       const clickedVideoOrBody =
         Boolean(lastClickTarget) &&
         (lastClickTarget!.tagName === 'VIDEO' ||
@@ -4371,16 +4507,23 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         return null;
       }
 
-      const isIntentionalButtonDialog =
+      const clickedCompactUiControl =
         withinUserClick &&
         recentWindowOpenCount === 1 &&
-        isCompactNonMediaInteractiveButton(lastClickTarget) &&
-        isStructuralAuthOrDialogPopup(absUrl, features);
+        isCompactNonMediaInteractiveButton(lastClickTarget);
 
-      // Block parasitic cross-site popups/new-tabs when user neither clicked a cross-site link nor an intentional OAuth/Dialog button
+      // Keep `window.opener` intact ONLY for structural OAuth/OIDC/payment/sized dialog popups (`postMessage` callback),
+      // while allowing single user-initiated React `<button>` / menu external tab opens with automatic `noopener` isolation!
+      const isIntentionalButtonDialog =
+        clickedCompactUiControl && isStructuralAuthOrDialogPopup(absUrl, features);
+      const isIntentionalSingleButtonTabOpen =
+        clickedCompactUiControl && localTabRiskScore < 50;
+
+      // Block parasitic cross-site popups/new-tabs when user neither clicked a cross-site link nor an intentional UI button
       if (
         isCrossSite &&
         !isIntentionalButtonDialog &&
+        !isIntentionalSingleButtonTabOpen &&
         (!withinUserClick || !lastClickedCrossSiteAnchor || recentWindowOpenCount >= 2)
       ) {
         emitSignal({
@@ -4673,13 +4816,20 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       }
     }
     if (!isActive('runtimeIsolation')) return true;
+    const now = SafeDateNow();
     const clickedInsideForm =
       Boolean(lastClickTarget?.closest('form')) ||
       Boolean(submitter && lastClickTarget && (lastClickTarget === submitter || submitter.contains(lastClickTarget)));
+    const userClickedIntentionalButton =
+      lastClickWasTrusted &&
+      now - lastClickAt < 3500 &&
+      localTabRiskScore < 50 &&
+      isCompactNonMediaInteractiveButton(lastClickTarget);
     if (
       actionAbs &&
       !isSameSite(location.href, actionAbs) &&
       !clickedInsideForm &&
+      !userClickedIntentionalButton &&
       !loadsInsideEmbeddedChildFrame &&
       (target === '_blank' || method === 'GET')
     ) {
@@ -4857,12 +5007,16 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
           anchorTarget !== '_parent';
         const now = SafeDateNow();
         const userClickedIntentionalButton =
-          now - lastClickAt < 2500 && isCompactNonMediaInteractiveButton(lastClickTarget);
-        const allowSameTabAction =
+          lastClickWasTrusted &&
+          now - lastClickAt < 3500 &&
+          localTabRiskScore < 50 &&
+          isCompactNonMediaInteractiveButton(lastClickTarget);
+        const allowUserOrEmbeddedAction =
           loadsInsideEmbeddedChildFrame ||
-          (!opensNewWindow && (userClickedIntentionalButton || STRUCTURAL_AUTH_OR_SHARE_URL_REGEX.test(absHref)));
+          userClickedIntentionalButton ||
+          (!opensNewWindow && STRUCTURAL_AUTH_OR_SHARE_URL_REGEX.test(absHref));
 
-        if (!allowSameTabAction) {
+        if (!allowUserOrEmbeddedAction) {
           emitSignal({
             type: 'POPUNDER_HIJACK',
             score: 45,

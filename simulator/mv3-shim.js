@@ -334,7 +334,7 @@
     runtime: {
       id: 'basalt-harness',
       lastError: undefined,
-      getManifest: () => ({ version: '1.9.8', name: 'Basalt' }),
+      getManifest: () => ({ version: '1.9.9', name: 'Basalt' }),
       getURL: (p) => `/__ext__/${String(p).replace(/^\/+/, '')}`,
       openOptionsPage: () => {
         window.open('/__ext__/ui/options/options.html', '_blank');

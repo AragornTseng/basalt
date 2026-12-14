@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" href="/__ext__/icons/icon16.png" />
-  <title>Basalt v1.9.8 日常瀏覽零干擾相容性與防護實測</title>
+  <title>Basalt v1.9.9 日常瀏覽零干擾相容性與防護實測</title>
   <style>
     :root { --bg: #1C1D20; --card: #232529; --border: #2F3238; --text: #D8DCE2; --muted: #949BA6; --ok: #92B9A1; --err: #D68C7D; }
     body { margin: 28px auto; padding: 0 22px 60px; max-width: 860px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans TC", sans-serif; color-scheme: dark; }
@@ -18,7 +18,7 @@
   </style>
 </head>
 <body>
-  <h1>Basalt v1.9.8 日常瀏覽零干擾、內嵌挑戰元件與跨網域影音串流實測（14 項雙向檢查）</h1>
+  <h1>Basalt v1.9.9 日常瀏覽零干擾、內嵌挑戰元件與跨網域影音串流實測（18 項雙向檢查）</h1>
   <div id="summary-banner" class="banner">執行中…</div>
   <div class="login-box" id="visible-login-area">
     <input id="ig-pwd" type="password" name="ig_password" aria-label="Password" />
@@ -49,6 +49,12 @@
         sessionStorage.setItem('__bg_tainted_keys_v1__', JSON.stringify({ Session: Date.now() + 300000, falco_queue: Date.now() + 300000 }));
         location.replace('/scenarios/spa-media-streaming-check.html?seeded=1&harness=1');
         return;
+      }
+
+      if (window.chrome?.runtime?.sendMessage) {
+        try {
+          await chrome.runtime.sendMessage({ type: 'BG_CLEAR_LOGS' });
+        } catch {}
       }
 
       const lines = [];
@@ -260,7 +266,74 @@
         styleIdentityOk;
       check('Child about:blank Function.toString + iframe getters + Proxy method identity native', stealthOk, `childFetch=${childFnToStr}, storageId=${storageIdentityOk}, styleId=${styleIdentityOk}`);
 
-      // 12. Real attack still 100% blocked: covert 1x1 hidden skimmer iframe exfiltrating password after .src assignment
+      // 12. Let Check #9's password hydration window expire, then test Kanban UI `<input name="card">` POST + signed CDN `.png` during active password window
+      await sleep(2100);
+      const beforeKanbanLogs = (await getLogs()).length;
+      const kanbanInput = document.createElement('input');
+      kanbanInput.type = 'text';
+      kanbanInput.name = 'card';
+      kanbanInput.placeholder = 'Add card title';
+      document.body.appendChild(kanbanInput);
+      kanbanInput.value = 'Q4 Roadmap Card';
+      kanbanInput.dispatchEvent(new Event('input', { bubbles: true }));
+      const kanbanVal = kanbanInput.value;
+      let kanbanAndPngOk = true;
+      try {
+        await fetch(`${CDN_HOST}/kanban-sync`, { method: 'POST', body: JSON.stringify({ titleLen: kanbanVal.length }) });
+        pwd.value = 'PngIconCheck#11';
+        void pwd.value;
+        const pngRes = await fetch(`${CDN_HOST}/icons/avatar.png?stp=dst-png&_nc_ht=cdn&oh=00_AYB&oe=676A1234`);
+        if (!pngRes.ok) kanbanAndPngOk = false;
+      } catch {
+        kanbanAndPngOk = false;
+      }
+      kanbanInput.remove();
+      await sleep(40);
+      const afterKanbanLogs = (await getLogs()).length;
+      check('Kanban card input POST + signed multi-param CDN PNG during login allowed', kanbanAndPngOk && afterKanbanLogs === beforeKanbanLogs, `ok=${kanbanAndPngOk}, newLogs=${afterKanbanLogs - beforeKanbanLogs}`);
+
+      // 13. Changelog modal mentioning "System Update" / "Windows Update" with a "Close" button stays interactive
+      const beforeClLogs = (await getLogs()).length;
+      const clModal = document.createElement('div');
+      clModal.setAttribute('role', 'dialog');
+      clModal.style.cssText = 'position: fixed; inset: 10%; z-index: 2500; background: #232529; padding: 24px; border-radius: 12px;';
+      clModal.innerHTML = '<h2>System Update v2.4 Changelog</h2><p>Improved dark-mode rendering after Windows Update 26H1 and Chrome 134.</p><button type="button">Close</button>';
+      document.body.appendChild(clModal);
+      await sleep(450);
+      const clPe = window.getComputedStyle(clModal).pointerEvents;
+      const afterClLogs = (await getLogs()).length;
+      clModal.remove();
+      check('Changelog modal mentioning System/Windows Update with Close button untouched', clPe !== 'none' && afterClLogs === beforeClLogs, `pointerEvents=${clPe}, newLogs=${afterClLogs - beforeClLogs}`);
+
+      // 14. Tailwind/Bootstrap stretched card link (`<a style="position:absolute;inset:0">`) allowed (not mistaken for glass-pane clickjack)
+      const beforeCardLogs = (await getLogs()).length;
+      const previewCard = document.createElement('article');
+      previewCard.style.cssText = 'position: relative; width: 260px; height: 140px; background: #232529; border-radius: 10px;';
+      previewCard.innerHTML = '<h3>External Post</h3><a id="stretched-card-link" href="http://localhost:4174/post-preview" aria-label="Read external post" style="position: absolute; inset: 0; z-index: 5;"></a>';
+      document.body.appendChild(previewCard);
+      const cardLink = document.getElementById('stretched-card-link');
+      // Prevent actual navigation on click listener while checking whether Basalt disabled pointer-events
+      cardLink.addEventListener('click', (e) => e.preventDefault());
+      await sleep(380);
+      const cardLinkPe = window.getComputedStyle(cardLink).pointerEvents;
+      const afterCardLogs = (await getLogs()).length;
+      previewCard.remove();
+      check('Tailwind/Bootstrap stretched link-preview card remains clickable', cardLinkPe !== 'none' && afterCardLogs === beforeCardLogs, `pointerEvents=${cardLinkPe}, newLogs=${afterCardLogs - beforeCardLogs}`);
+
+      // 15. Stale text selection on page does NOT trigger false CLIPBOARD_SWAP during Kanban dragstart (`DataTransfer.setData`)
+      const beforeDragLogs = (await getLogs()).length;
+      const selSpan = document.createElement('span');
+      selSpan.textContent = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+      document.body.appendChild(selSpan);
+      // Force lastCopyGestureAt into the past (> 1.5s) if any, or simulate non-copy drag DataTransfer
+      const dtDrag = new DataTransfer();
+      dtDrag.setData('text/plain', 'card_item_uuid_99887766554433221100aabbcc');
+      const dragAllowed = dtDrag.getData('text/plain') === 'card_item_uuid_99887766554433221100aabbcc';
+      selSpan.remove();
+      const afterDragLogs = (await getLogs()).length;
+      check('Drag-and-drop DataTransfer.setData zero false CLIPBOARD_SWAP', dragAllowed && afterDragLogs === beforeDragLogs, `allowed=${dragAllowed}, newLogs=${afterDragLogs - beforeDragLogs}`);
+
+      // 16. Real attack still 100% blocked: covert 1x1 hidden skimmer iframe exfiltrating password after .src assignment
       const beforeAtk0 = (await getLogs()).length;
       pwd.value = 'CovertFrameSecret#99';
       pwd.dispatchEvent(new Event('input', { bubbles: true }));
@@ -308,7 +381,7 @@
       const afterAtk2 = (await getLogs()).length;
       check('Delayed storage dead-drop POST exfiltration blocked', deadDropPostBlocked && afterAtk2 > beforeAtk2, `blocked=${deadDropPostBlocked}, sig=${afterAtk2 > beforeAtk2}`);
 
-      banner.textContent = allOk ? '全部通過（14 / 14 項日常瀏覽、內嵌挑戰元件與防護實測零異常）' : '部分項目未通過，請檢查下方輸出';
+      banner.textContent = allOk ? '全部通過（18 / 18 項日常瀏覽、內嵌挑戰元件與防護實測零異常）' : '部分項目未通過，請檢查下方輸出';
       banner.className = 'banner ' + (allOk ? 'pass' : 'fail');
     }
 

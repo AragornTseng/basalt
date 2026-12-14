@@ -29,12 +29,11 @@ export interface OverlayAnalysisResult {
 }
 
 const FAKE_UPDATE_BEHAVIOR_PATTERNS = [
-  /(browser|chrome|edge|firefox|system|windows)\s*(update|is out of date|couldn'?t update|critical update|security update)/i,
-  /update\s*(your\s*)?(browser|chrome|edge|firefox|system)/i,
-  /urgent\s*(browser|system|security)\s*update/i,
-  /(瀏覽器|系統|chrome).{0,12}(版本過舊|需要更新|立即更新|安全更新|無法自動更新|請下載最新版)/i,
-  /(下載|安裝).{0,10}(最新版|更新檔).{0,10}(瀏覽器|系統|chrome)/i,
-  /critical\s+(system|windows|security)\s+update/i
+  /(browser|chrome|edge|firefox|system|windows)\s*(?:browser\s+)?(is\s+out\s+of\s+date|update\s+(?:is\s+)?required|update\s+available\s*[-—:]?\s*(?:download|install)|couldn'?t\s+update|critical\s+update|urgent\s+update|security\s+update\s+(?:is\s+)?required)/i,
+  /update\s*(your\s*)?(browser|chrome|edge|firefox)\s*(to\s+continue|now|immediately|version)?/i,
+  /(?:critical|urgent)\s+(?:chrome\s+|edge\s+|firefox\s+)?(browser|chrome|edge|firefox|system|windows|security)\s+(?:browser\s+)?update/i,
+  /(瀏覽器|系統|chrome).{0,12}(版本過舊|需要更新|立即更新|無法自動更新|請下載最新版)/i,
+  /(下載|安裝).{0,10}(最新版|更新檔).{0,10}(瀏覽器|系統|chrome)/i
 ];
 
 const COMMAND_EXEC_LURE_PATTERNS = [
@@ -247,8 +246,7 @@ export function hasDeceptiveHardwareText(pageText: string): boolean {
   return (
     countMatches(sample, COERCED_HARDWARE_PERIPHERAL_PATTERNS) > 0 ||
     countMatches(sample, COMMAND_EXEC_LURE_PATTERNS) > 0 ||
-    countMatches(sample, SYSTEM_SCAREWARE_PATTERNS) > 0 ||
-    countMatches(sample, FAKE_UPDATE_BEHAVIOR_PATTERNS) > 0
+    countMatches(sample, SYSTEM_SCAREWARE_PATTERNS) > 0
   );
 }
 
@@ -258,7 +256,6 @@ export function hasHostageLockerPageCues(pageText: string): boolean {
   return (
     countMatches(sample, HOSTAGE_BSOD_LOCKER_PATTERNS) > 0 ||
     countMatches(sample, COMMAND_EXEC_LURE_PATTERNS) > 0 ||
-    countMatches(sample, SYSTEM_SCAREWARE_PATTERNS) > 0 ||
-    countMatches(sample, FAKE_UPDATE_BEHAVIOR_PATTERNS) > 0
+    countMatches(sample, SYSTEM_SCAREWARE_PATTERNS) > 0
   );
 }

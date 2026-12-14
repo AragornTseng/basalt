@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeClipboardPayload } from '../src/detection/clickfix';
+import { analyzeOverlay, hasDeceptiveHardwareText, hasHostageLockerPageCues } from '../src/detection/fake-overlay';
 import { analyzeLocalNetworkProbe } from '../src/detection/runtime-2026';
 import {
   evaluateZeroPlaintextExfiltration,
@@ -207,5 +208,70 @@ describe('SPA media CDN streaming and everyday browsing UX compatibility', () =>
         ariaLabel: 'New password'
       })
     ).toBe(true);
+  });
+
+  it('prevents false positives on Kanban UI card inputs, CAPTCHA boxes, signed PNG/SVG assets, and Windows/System Update articles', () => {
+    // Kanban / Trello / Jira card title input must never be misclassified as a credit-card input
+    expect(
+      isSensitiveFieldMetadata({
+        type: 'text',
+        autocomplete: '',
+        name: 'card',
+        id: 'kanban-card',
+        placeholder: 'Add a card title',
+        ariaLabel: 'Add card'
+      })
+    ).toBe(false);
+
+    // Real credit card input without autocomplete still matches
+    expect(
+      isSensitiveFieldMetadata({
+        type: 'text',
+        autocomplete: '',
+        name: 'billing',
+        id: 'payment-field',
+        placeholder: 'Card number',
+        ariaLabel: 'Card number'
+      })
+    ).toBe(true);
+
+    // Image/text CAPTCHA verification input must not lock cross-site verification endpoints
+    expect(
+      isSensitiveFieldMetadata({
+        type: 'text',
+        autocomplete: '',
+        name: 'captcha_verify_code',
+        id: 'captcha_input',
+        placeholder: '請輸入圖形驗證碼',
+        ariaLabel: '圖形驗證碼'
+      })
+    ).toBe(false);
+
+    // Multi-param signed CDN PNG/SVG icons allowed during login hydration while single-param PNG beacons stay blocked
+    expect(
+      isBenignFirstPartyCdnMediaGet(
+        'https://static.cdn.example.com/ui/avatar.png?stp=dst-png&_nc_ht=cdn&oh=00_AYB&oe=676A1234'
+      )
+    ).toBe(true);
+    expect(isBenignFirstPartyCdnMediaGet('https://collect.skimmer.xyz/beacon.png?d=a8f9c0123b4e5f607182')).toBe(
+      false
+    );
+
+    // Changelogs or IT articles mentioning "Windows update" / "System update" must not break print/beforeunload/modals
+    expect(hasHostageLockerPageCues('Release Notes: System Update v2.4 — fixed dark mode after Windows update.')).toBe(
+      false
+    );
+    expect(hasDeceptiveHardwareText('After the latest Windows update, connect your controller via Bluetooth.')).toBe(
+      false
+    );
+    const changelogModal = analyzeOverlay({
+      text: 'System Update v2.4 Changelog: Improved performance on Windows Update 26H1 and Chrome 134.',
+      coversViewportRatio: 0.45,
+      zIndex: 1200,
+      hasDownloadAction: false,
+      hasCopyAction: false
+    });
+    expect(changelogModal.suspicious).toBe(false);
+    expect(changelogModal.shouldBlock).toBe(false);
   });
 });
