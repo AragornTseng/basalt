@@ -1631,7 +1631,12 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
       rawCrossElapsed >= 0 && (isTargetTaintedCaller || rawCrossElapsed <= 3_500) ? rawCrossElapsed : -1;
     const recentSecretHarvest =
       (dDirect >= 0 && dDirect <= 120_000) || (dCross >= 0 && dCross <= 120_000);
+    // Large binary photo/video upload chunks (>= 64 KiB, e.g. Reels/Shorts/TikTok/X/Dcard media uploads to
+    // rupload.facebook.com / upload.twitter.com / storage.googleapis.com) exceed Chromium's keepalive/sendBeacon
+    // exit-beacon limit and must not be aborted when the user switches tabs mid-upload!
+    const isLargeMediaChunkUpload = !isExitBeacon && payloadByteLength >= 65_536 && dCross < 0;
     const isExitingNow =
+      !isLargeMediaChunkUpload &&
       hasPopulatedSensitiveOnPage &&
       hasSecretBeenReadOrKeylogged &&
       recentSecretHarvest &&

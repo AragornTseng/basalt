@@ -184,7 +184,8 @@ export function analyzeLocalNetworkProbe(
 
 const UNICODE_TAGS_REGEX = /[\u{E0000}-\u{E007F}]/gu;
 const BIDI_OVERRIDE_REGEX = /[\u202A-\u202E\u2066-\u2069]/g;
-const ZERO_WIDTH_REGEX = /[\u200B-\u200D\u2060\uFEFF]/g;
+// Exclude U+200D (ZWJ) so compound emojis (👨‍👩‍👧‍👦, 👩‍💻, 🏳️‍🌈, ❤️‍🔥) in social media posts are never broken on copy!
+const ZERO_WIDTH_REGEX = /[\u200B\u200C\u2060\uFEFF]/g;
 
 export interface CopySanitizeResult {
   hasSmuggling: boolean;
