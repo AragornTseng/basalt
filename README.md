@@ -48,5 +48,5 @@ npm run pack
 ```
 
 - Unpacked extension output: `dist/` (load via `chrome://extensions` -> **Load unpacked**).
-- Chrome Web Store bundle: `release/basalt-v1.9.9.zip`.
+- Chrome Web Store bundle: `release/basalt-v2.0.0.zip`.
 - Local test harness: `npm run simulator` (`http://127.0.0.1:4173`).

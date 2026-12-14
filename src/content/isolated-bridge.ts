@@ -564,8 +564,15 @@ import { ShadowWarningBanner } from './shadow-banner';
 
         const { text, hasDownloadAction } = extractElementAndShadowText(el);
         if (text.length < 15) continue;
-        // Exempt long-form scrollable articles/drawers (e.g. cybersecurity blog posts discussing malware)
-        if (text.length > 3500 && el.querySelectorAll('p').length >= 8) continue;
+        // Exempt user-generated social post modals, forum discussions, code drawers, and long-form articles
+        // (e.g. Threads / Reddit / Dcard / GitHub / cybersecurity blog modals discussing ClickFix or malware!)
+        if (
+          text.length > 2200 ||
+          el.querySelector('article, blockquote') !== null ||
+          el.querySelectorAll('time').length >= 2
+        ) {
+          continue;
+        }
 
         const hasCopyAction = /copy|複製|win\s*\+\s*r|ctrl\s*\+\s*v/i.test(text);
 
@@ -674,9 +681,27 @@ import { ShadowWarningBanner } from './shadow-banner';
       scheduleScan();
       window.setTimeout(scanSuspiciousOverlays, 1500);
       if (document.body) {
-        const mo = new MutationObserver(() => {
-          observeShallowModalAttributes();
-          scheduleScan();
+        const NON_OVERLAY_ADDED_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE']);
+        const mo = new MutationObserver((records) => {
+          let hasVisualElementAdded = false;
+          for (let i = 0; i < records.length && !hasVisualElementAdded; i++) {
+            const added = records[i].addedNodes;
+            for (let j = 0; j < added.length; j++) {
+              const n = added[j];
+              if (
+                n instanceof HTMLElement &&
+                !NON_OVERLAY_ADDED_TAGS.has(n.tagName) &&
+                !isBannerHostId(n.id)
+              ) {
+                hasVisualElementAdded = true;
+                break;
+              }
+            }
+          }
+          if (hasVisualElementAdded) {
+            observeShallowModalAttributes();
+            scheduleScan();
+          }
         });
         mo.observe(document.body, { childList: true });
       }

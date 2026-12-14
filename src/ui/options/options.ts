@@ -93,7 +93,7 @@ function renderStaticChrome(): void {
   btnImportJson.textContent = copy.btnImport;
   btnResetDefaults.textContent = copy.btnReset;
 
-  const ver = chrome.runtime.getManifest?.()?.version || '1.9.9';
+  const ver = chrome.runtime.getManifest?.()?.version || '2.0.0';
   footerVersion.textContent = `Basalt v${ver} · ${copy.shortcutHint}`;
   footerArch.textContent = copy.footerArch;
 

@@ -271,14 +271,14 @@ export function isHiddenAutofillTrap(geo: HiddenInputGeometry): boolean {
 // ============================================================================
 
 const DIRECT_SAVE_DANGEROUS_EXT = new Set([
-  'exe', 'msi', 'msp', 'bat', 'cmd', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse',
+  'exe', 'msi', 'msp', 'bat', 'cmd', 'ps1', 'psm1', 'vbs', 'vbe', 'jse',
   'wsf', 'wsh', 'hta', 'lnk', 'scr', 'pif', 'com', 'cpl', 'reg', 'jar', 'apk',
-  'dmg', 'pkg', 'sh', 'command', 'appimage', 'iso', 'img', 'vhd', 'vhdx',
+  'dmg', 'pkg', 'command', 'appimage', 'iso', 'img', 'vhd', 'vhdx',
   'library-ms', 'searchconnector-ms', 'scf', 'url', 'settingcontent-ms', 'diagcab', 'inf', 'msc',
   'xll', 'xlam', 'docm', 'xlsm', 'pptm', 'dotm', 'chm', 'one',
   'mobileconfig', 'terminal', 'webloc', 'inetloc', 'crx',
   'appx', 'msix', 'appxbundle', 'msixbundle', 'application', 'xbap', 'gadget',
-  'py', 'pyw', 'scpt', 'applescript', 'workflow'
+  'pyw', 'scpt', 'applescript', 'workflow'
 ]);
 
 export interface SavePickerCheckResult {
@@ -316,7 +316,11 @@ export function analyzeSaveFilePickerRequest(
       }
     }
 
-    if (Array.isArray(opt.types)) {
+    // Only inspect `opt.types` when `suggestedName` has no explicit file extension, and only block if EVERY
+    // offered file-type filter extension is dangerous (so web IDEs like vscode.dev offering `.bat`/`.ps1` alongside
+    // `.md`/`.txt` in a generic Save-As dropdown never block saving normal files!).
+    if (candidateExts.length === 0 && Array.isArray(opt.types)) {
+      const typeExts: string[] = [];
       for (const item of opt.types) {
         if (!item || typeof item !== 'object') continue;
         const accept = (item as Record<string, unknown>).accept;
@@ -325,10 +329,13 @@ export function analyzeSaveFilePickerRequest(
           if (Array.isArray(extList)) {
             for (const rawExt of extList) {
               const cleaned = String(rawExt || '').toLowerCase().replace(/^\.+/, '');
-              if (cleaned) candidateExts.push(cleaned);
+              if (cleaned) typeExts.push(cleaned);
             }
           }
         }
+      }
+      if (typeExts.length > 0 && typeExts.every((e) => DIRECT_SAVE_DANGEROUS_EXT.has(e))) {
+        candidateExts.push(typeExts[0]);
       }
     }
   }

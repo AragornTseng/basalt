@@ -24,7 +24,7 @@ export interface DownloadRiskResult {
 // Clean static HTTPS downloads on 0-risk pages score < 60 (no false-positive interruption), while still pausing (>= 60)
 // whenever paired with double-extension spoofing, RTLO, Blob/Data in-memory synthesis, or page risk signals!
 const STANDARD_INSTALLER_EXTENSIONS = new Set([
-  'exe', 'msi', 'dmg', 'pkg', 'iso', 'img', 'apk', 'appimage', 'deb', 'rpm'
+  'exe', 'msi', 'dmg', 'pkg', 'iso', 'img', 'apk', 'appimage', 'deb', 'rpm', 'py', 'sh'
 ]);
 
 // OS-level executable, script, shortcut, disk-image, AppX/MSIX, ClickOnce, and LoTL / MDM / Office DLL formats

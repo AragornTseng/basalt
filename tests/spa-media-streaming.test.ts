@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeClipboardPayload } from '../src/detection/clickfix';
+import { evaluateDownloadRisk } from '../src/detection/download-risk';
 import { analyzeOverlay, hasDeceptiveHardwareText, hasHostageLockerPageCues } from '../src/detection/fake-overlay';
-import { analyzeLocalNetworkProbe } from '../src/detection/runtime-2026';
+import { analyzeLocalNetworkProbe, analyzeSaveFilePickerRequest } from '../src/detection/runtime-2026';
 import {
   evaluateZeroPlaintextExfiltration,
+  inspectWebRtcIceExfiltration,
   isBenignFirstPartyCdnMediaGet,
   isSensitiveFieldMetadata,
   isStaticMediaOrFontAssetUrl,
   isStreamingMediaSegmentUrl
 } from '../src/detection/skimmer';
+import { getRegistrableDomain, isDomainInList, isSameSite } from '../src/shared/domain';
 
 describe('SPA media CDN streaming and everyday browsing UX compatibility', () => {
   it('excludes non-text slider/file/date controls from matching sensitive field metadata', () => {
@@ -273,5 +276,76 @@ describe('SPA media CDN streaming and everyday browsing UX compatibility', () =>
     });
     expect(changelogModal.suspicious).toBe(false);
     expect(changelogModal.shouldBlock).toBe(false);
+  });
+
+  it('supports same-origin blob: PDF/media URLs, SPA WebRTC calls, Web IDE Save-As filters, and clean .py/.sh downloads', () => {
+    // 1. Browser-minted blob:https://origin/uuid URLs accurately resolve their embedded origin
+    expect(getRegistrableDomain('blob:https://ebank.esunbank.com.tw/550e8400-e29b-41d4')).toBe('esunbank.com.tw');
+    expect(isSameSite('https://ebank.esunbank.com.tw/statement', 'blob:https://ebank.esunbank.com.tw/550e8400')).toBe(
+      true
+    );
+    expect(isDomainInList('blob:https://mega.nz/file-uuid', ['mega.nz'])).toBe(true);
+
+    // 2. WebRTC STUN without username & SPA voice/video TURN calls outside 3.5s secret-read window are never blocked
+    expect(
+      inspectWebRtcIceExfiltration({
+        pageUrl: 'https://meet.example.com/room',
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+        hasPopulatedSensitiveField: true,
+        msSinceSecretDomRead: 20,
+        msSinceCrossSiteSecretRead: -1,
+        msSinceSensitiveInputEvent: 50
+      }).shouldBlock
+    ).toBe(false);
+
+    expect(
+      inspectWebRtcIceExfiltration({
+        pageUrl: 'https://discord.example.com/channels/1',
+        iceServers: [
+          {
+            urls: 'turns:turn.media-edge.net:443',
+            username: '1765999999:participant_session_12345',
+            credential: 'hmac_token'
+          }
+        ],
+        hasPopulatedSensitiveField: true,
+        msSinceSecretDomRead: 30_000,
+        msSinceCrossSiteSecretRead: -1,
+        msSinceSensitiveInputEvent: 30_000
+      }).shouldBlock
+    ).toBe(false);
+
+    // 3. Web IDE (`vscode.dev`) Save-As offering optional `.bat`/`.ps1` filters in dropdown does NOT block saving `README.md` or `main.py`
+    expect(
+      analyzeSaveFilePickerRequest(
+        {
+          suggestedName: 'README.md',
+          types: [
+            { description: 'Markdown', accept: { 'text/markdown': ['.md'] } },
+            { description: 'PowerShell', accept: { 'text/plain': ['.ps1', '.bat'] } }
+          ]
+        },
+        0
+      ).shouldBlock
+    ).toBe(false);
+    expect(analyzeSaveFilePickerRequest({ suggestedName: 'solution.py' }, 0).shouldBlock).toBe(false);
+
+    // 4. Clean 0-risk cross-origin `.py` / `.sh` download from GitHub / Colab does not hijack tab (`score < 60`), while `.pdf.py` double-ext still pauses
+    expect(
+      evaluateDownloadRisk({
+        filename: 'train_model.py',
+        downloadUrl: 'https://raw.githubusercontent.com/org/repo/main/train_model.py',
+        pageUrl: 'https://github.com/org/repo',
+        tabRiskScore: 0
+      }).shouldPause
+    ).toBe(false);
+    expect(
+      evaluateDownloadRisk({
+        filename: 'Invoice.pdf.py',
+        downloadUrl: 'https://raw.githubusercontent.com/org/repo/main/Invoice.pdf.py',
+        pageUrl: 'https://github.com/org/repo',
+        tabRiskScore: 0
+      }).shouldPause
+    ).toBe(true);
   });
 });

@@ -838,9 +838,31 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
     return isTextControlElement(cur) ? cur : null;
   }
 
+  const NON_SECRET_CONTROL_KEY_NAMES = new Set([
+    'Shift', 'ShiftLeft', 'ShiftRight',
+    'Control', 'ControlLeft', 'ControlRight',
+    'Alt', 'AltLeft', 'AltRight', 'AltGraph',
+    'Meta', 'MetaLeft', 'MetaRight', 'OS',
+    'Tab', 'Escape', 'Enter', 'CapsLock', 'NumLock', 'ScrollLock',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'Home', 'End', 'PageUp', 'PageDown', 'Unidentified', 'Process', 'Dead'
+  ]);
+  const NON_SECRET_CONTROL_KEY_CODES = new Set([9, 13, 16, 17, 18, 20, 27, 33, 34, 35, 36, 37, 38, 39, 40, 91, 92, 93]);
+  const sensitiveElementMetaCache = new WeakMap<SensitiveControlElement, { sig: string; sensitive: boolean }>();
+
+  function isSensitiveElementFast(el: SensitiveControlElement): boolean {
+    const sig = `${el.type}|${el.name}|${el.id}`;
+    const cached = sensitiveElementMetaCache.get(el);
+    if (cached && cached.sig === sig) return cached.sensitive;
+    const sensitive = isSensitiveFieldMetadata(extractFieldMeta(el));
+    sensitiveElementMetaCache.set(el, { sig, sensitive });
+    return sensitive;
+  }
+
   // Zero-Plaintext Keystroke-Property Access Sensor:
   // Detects keylogger scripts reading `KeyboardEvent.key`/`code`/`keyCode`/`which`/`charCode` or `InputEvent.data`
-  // while a sensitive password/payment input is focused — NEVER inspects the returned character!
+  // while a sensitive password/payment input is focused — NEVER inspects or stores typed user characters,
+  // while exempting standard non-character navigation/modifier keys (`Escape`, `Tab`, `Enter`, `Shift`) used by UI dialogs!
   function hookKeystrokePropertySensor<T extends object>(proto: T | undefined, prop: string): void {
     if (!proto) return;
     const desc = Object.getOwnPropertyDescriptor(proto, prop);
@@ -851,19 +873,25 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
         configurable: true,
         enumerable: desc.enumerable,
         get: cloakAsNative(function (this: T): unknown {
+          const val = origGet.call(this);
           if (isActive('skimmerGuard')) {
-            const activeInp = getDeepActiveInput();
-            if (activeInp && isSensitiveFieldMetadata(extractFieldMeta(activeInp))) {
-              const now = SafeDateNow();
-              lastDirectSecretDomReadAt = now;
-              hasSecretBeenReadOrKeylogged = true;
-              const stack = getAuthenticCallStack();
-              if (recordUntrustedCallerTaint(stack, now)) {
-                hasCrossSiteKeyloggerTaint = true;
+            const isNonSecretNavOrModifier =
+              (typeof val === 'string' && NON_SECRET_CONTROL_KEY_NAMES.has(val)) ||
+              (typeof val === 'number' && NON_SECRET_CONTROL_KEY_CODES.has(val));
+            if (!isNonSecretNavOrModifier) {
+              const activeInp = getDeepActiveInput();
+              if (activeInp && isSensitiveElementFast(activeInp)) {
+                const now = SafeDateNow();
+                lastDirectSecretDomReadAt = now;
+                hasSecretBeenReadOrKeylogged = true;
+                const stack = getAuthenticCallStack();
+                if (recordUntrustedCallerTaint(stack, now)) {
+                  hasCrossSiteKeyloggerTaint = true;
+                }
               }
             }
           }
-          return origGet.call(this);
+          return val;
         }, `get ${prop}`)
       });
     } catch {
@@ -2911,8 +2939,25 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
 
   // v1.4.0 / v1.8.7 CSS Engine (`style.backgroundImage`, `setProperty`, `insertRule`, `@import "..."`, `image-set("...")`) & `FontFace` Guard
   const FAST_CSS_URL_CHECK_REGEX = /url\(|@import|image-set\(/i;
+  const FAST_LOCAL_OR_CUSTOM_PORT_REGEX =
+    /(?:localhost|\.local\b|\.internal\b|127\.|0\.0\.0\.0|192\.168\.|10\.\d|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[::|::1|:[0-9]{2,5}\b)/i;
+
+  function isAnyOutboundExfilWindowActive(): boolean {
+    const now = SafeDateNow();
+    if (isSecretExfilWindowActive()) return true;
+    if (lastCredentialStorageReadAt > 0 && now - lastCredentialStorageReadAt <= 2_500) return true;
+    if (hasPopulatedSensitiveOnPage && hasSecretBeenReadOrKeylogged && lastPageExitOrHideAt > 0 && now - lastPageExitOrHideAt <= 2_500) {
+      return true;
+    }
+    return false;
+  }
+
   function checkCssTextAllowed(cssValue: string): boolean {
     if (!cssValue || !FAST_CSS_URL_CHECK_REGEX.test(cssValue)) return true;
+    // Ultra-fast sub-microsecond exit for 99.99% of everyday CSS-in-JS / animation writes outside active credential windows!
+    if (!isAnyOutboundExfilWindowActive() && !FAST_LOCAL_OR_CUSTOM_PORT_REGEX.test(cssValue)) {
+      return true;
+    }
     const urls = extractUrlsFromCssValue(cssValue);
     for (let i = 0; i < urls.length; i++) {
       if (!checkOutboundRequest(urls[i], 0, 'subresource')) {
@@ -5498,9 +5543,19 @@ import type { MainToIsolatedPayload, ResolvedLocale, RiskSignal } from '../share
   // - Synchronously patches `<iframe id="clean">` mounted via `innerHTML` so `window.frames[0].fetch` never escapes!
   const FAST_HTML_FRAME_REGEX = /<(?:iframe|object)\b/i;
   const FAST_SPECULATION_REGEX = /speculationrules/i;
+  const FAST_HTML_ALWAYS_INSPECT_REGEX =
+    /(?:<base\b|(?:search-ms|search|ms-msdt|ms-officecmd|ms-appinstaller|ms-cxh):)/i;
 
   function inspectIncomingHtmlAllowed(html: string): boolean {
     if (!html || (html.indexOf('<') === -1 && html.indexOf('url(') === -1)) return true;
+    // Sub-microsecond zero-allocation fast path for normal SPA rendering outside active credential windows!
+    if (
+      !isAnyOutboundExfilWindowActive() &&
+      !FAST_HTML_ALWAYS_INSPECT_REGEX.test(html) &&
+      !FAST_LOCAL_OR_CUSTOM_PORT_REGEX.test(html)
+    ) {
+      return true;
+    }
     const baseHref = extractBaseHrefFromHtml(html);
     if (baseHref && !checkBaseHrefAllowed(baseHref)) {
       return false;

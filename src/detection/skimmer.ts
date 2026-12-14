@@ -365,8 +365,7 @@ export function inspectWebRtcIceExfiltration(
 
   const recentSecretActivity =
     (input.msSinceCrossSiteSecretRead >= 0 && input.msSinceCrossSiteSecretRead <= 120_000) ||
-    (input.msSinceSecretDomRead >= 0 && input.msSinceSecretDomRead <= 5_000) ||
-    (input.msSinceSensitiveInputEvent >= 0 && input.msSinceSensitiveInputEvent <= 3_000);
+    (input.msSinceSecretDomRead >= 0 && input.msSinceSecretDomRead <= 3_500);
 
   for (const srv of input.iceServers) {
     if (!srv || typeof srv !== 'object') continue;
@@ -383,9 +382,13 @@ export function inspectWebRtcIceExfiltration(
       if (isSameSite(input.pageUrl, syntheticHttpUrl)) continue;
 
       const isTurn = /^turns?:/i.test(str);
-      const suspiciousTurnPayload = isTurn && input.hasPopulatedSensitiveField && usernameLen >= 24;
+      const hasEncodedSubdomainPayload = host.split('.').some((lbl) => lbl.length >= 18);
+      // Standard STUN servers (`stun:stun.l.google.com:19302`) with no username and short hostname labels
+      // cannot carry user credential payloads; only flag STUN/TURN channels capable of carrying outbound data
+      // during active secret-read windows!
+      const canCarryExfilPayload = (isTurn && usernameLen >= 6) || usernameLen >= 6 || hasEncodedSubdomainPayload;
 
-      if (recentSecretActivity || suspiciousTurnPayload) {
+      if (recentSecretActivity && canCarryExfilPayload) {
         return {
           shouldBlock: true,
           targetHost: host,

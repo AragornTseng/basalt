@@ -127,14 +127,15 @@ export function registerDownloadGate(hooks: DownloadGateHooks): void {
     const settings = await hooks.getSettings();
     if (!isProtectionActive(settings) || !settings.modules.downloadGate) return;
 
-    const { tabId, pageUrl, authoritativeReferrer } = await resolveOriginTab(item.referrer);
+    const downloadUrl = item.finalUrl || item.url || '';
+    const blobEmbeddedOrigin = /^blob:https?:\/\//i.test(downloadUrl) ? downloadUrl.slice(5) : '';
+    const { tabId, pageUrl, authoritativeReferrer } = await resolveOriginTab(item.referrer || blobEmbeddedOrigin);
     if (tabId !== null && authoritativeReferrer && (await isTabAllowedOnce(tabId))) {
       return;
     }
 
-    const effectivePageUrl = pageUrl || item.referrer || '';
+    const effectivePageUrl = pageUrl || item.referrer || blobEmbeddedOrigin || '';
     const pageDomain = getRegistrableDomain(effectivePageUrl);
-    const downloadUrl = item.finalUrl || item.url || '';
     const downloadDomain = getRegistrableDomain(downloadUrl);
 
     // Security hardening: only grant pageDomain allowlist bypass when referrer is authoritative

@@ -32,11 +32,13 @@ const NativeURL = globalThis.URL;
 
 export function extractHostname(urlOrHost: string): string {
   if (!urlOrHost) return '';
+  const trimmed = urlOrHost.trim();
+  const normalized = /^blob:/i.test(trimmed) ? trimmed.slice(5) : trimmed;
   try {
-    const u = urlOrHost.includes('://') ? new NativeURL(urlOrHost) : new NativeURL(`https://${urlOrHost}`);
+    const u = normalized.includes('://') ? new NativeURL(normalized) : new NativeURL(`https://${normalized}`);
     return u.hostname.toLowerCase().replace(/\.$/, '');
   } catch {
-    return urlOrHost.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0].replace(/\.$/, '');
+    return normalized.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0].replace(/\.$/, '');
   }
 }
 

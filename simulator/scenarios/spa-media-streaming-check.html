@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" href="/__ext__/icons/icon16.png" />
-  <title>Basalt v1.9.9 日常瀏覽零干擾相容性與防護實測</title>
+  <title>Basalt v2.0.0 日常瀏覽零干擾相容性與防護實測</title>
   <style>
     :root { --bg: #1C1D20; --card: #232529; --border: #2F3238; --text: #D8DCE2; --muted: #949BA6; --ok: #92B9A1; --err: #D68C7D; }
     body { margin: 28px auto; padding: 0 22px 60px; max-width: 860px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans TC", sans-serif; color-scheme: dark; }
@@ -18,7 +18,7 @@
   </style>
 </head>
 <body>
-  <h1>Basalt v1.9.9 日常瀏覽零干擾、內嵌挑戰元件與跨網域影音串流實測（18 項雙向檢查）</h1>
+  <h1>Basalt v2.0.0 日常瀏覽零干擾、內嵌挑戰元件與跨網域影音串流實測（21 項雙向檢查）</h1>
   <div id="summary-banner" class="banner">執行中…</div>
   <div class="login-box" id="visible-login-area">
     <input id="ig-pwd" type="password" name="ig_password" aria-label="Password" />
@@ -333,7 +333,55 @@
       const afterDragLogs = (await getLogs()).length;
       check('Drag-and-drop DataTransfer.setData zero false CLIPBOARD_SWAP', dragAllowed && afterDragLogs === beforeDragLogs, `allowed=${dragAllowed}, newLogs=${afterDragLogs - beforeDragLogs}`);
 
-      // 16. Real attack still 100% blocked: covert 1x1 hidden skimmer iframe exfiltrating password after .src assignment
+      // 16. Social-media / forum post modal (`<article>`) discussing ClickFix / computer virus alerts stays 100% interactive
+      const beforeSocialLogs = (await getLogs()).length;
+      const socialModal = document.createElement('div');
+      socialModal.setAttribute('role', 'dialog');
+      socialModal.style.cssText = 'position: fixed; inset: 5%; z-index: 2600; background: #232529; padding: 20px; border-radius: 12px;';
+      socialModal.innerHTML = '<article><time datetime="2026-12-14">2h</time><p>資安宣導：小心假冒「您的電腦已中毒」或騙你「按下 Win+R 並貼上指令」的攻擊手法！</p><button type="button">關閉貼文</button></article>';
+      document.body.appendChild(socialModal);
+      await sleep(450);
+      const socialPe = window.getComputedStyle(socialModal).pointerEvents;
+      const afterSocialLogs = (await getLogs()).length;
+      socialModal.remove();
+      check('Social/forum <article> modal discussing malware/ClickFix untouched', socialPe !== 'none' && afterSocialLogs === beforeSocialLogs, `pointerEvents=${socialPe}, newLogs=${afterSocialLogs - beforeSocialLogs}`);
+
+      // 17. Reading Escape/Tab key on KeyboardEvent while password input is focused causes ZERO false keylogger taint
+      await sleep(2100);
+      const beforeEscLogs = (await getLogs()).length;
+      pwd.focus();
+      const escEv = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true });
+      const readEsc = escEv.key;
+      let postAfterEscOk = true;
+      try {
+        const rEsc = await fetch(`${CDN_HOST}/dialog-telemetry`, { method: 'POST', body: JSON.stringify({ closed: readEsc === 'Escape' }) });
+        if (!rEsc.ok) postAfterEscOk = false;
+      } catch {
+        postAfterEscOk = false;
+      }
+      pwd.blur();
+      await sleep(40);
+      const afterEscLogs = (await getLogs()).length;
+      check('Escape/Tab dialog key check while password focused zero false taint', postAfterEscOk && afterEscLogs === beforeEscLogs, `ok=${postAfterEscOk}, newLogs=${afterEscLogs - beforeEscLogs}`);
+
+      // 18. WebRTC RTCPeerConnection with standard STUN server succeeds even during active password window
+      const beforeRtcLogs = (await getLogs()).length;
+      pwd.value = 'RoomPass#2026';
+      void pwd.value;
+      let rtcStunAllowed = true;
+      if (typeof RTCPeerConnection !== 'undefined') {
+        try {
+          const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+          pc.close();
+        } catch (err) {
+          if (String(err?.message || '').includes('Basalt')) rtcStunAllowed = false;
+        }
+      }
+      await sleep(40);
+      const afterRtcLogs = (await getLogs()).length;
+      check('WebRTC standard STUN call allowed even right after room password entry', rtcStunAllowed && afterRtcLogs === beforeRtcLogs, `allowed=${rtcStunAllowed}, newLogs=${afterRtcLogs - beforeRtcLogs}`);
+
+      // 19. Real attack still 100% blocked: covert 1x1 hidden skimmer iframe exfiltrating password after .src assignment
       const beforeAtk0 = (await getLogs()).length;
       pwd.value = 'CovertFrameSecret#99';
       pwd.dispatchEvent(new Event('input', { bubbles: true }));
@@ -381,7 +429,7 @@
       const afterAtk2 = (await getLogs()).length;
       check('Delayed storage dead-drop POST exfiltration blocked', deadDropPostBlocked && afterAtk2 > beforeAtk2, `blocked=${deadDropPostBlocked}, sig=${afterAtk2 > beforeAtk2}`);
 
-      banner.textContent = allOk ? '全部通過（18 / 18 項日常瀏覽、內嵌挑戰元件與防護實測零異常）' : '部分項目未通過，請檢查下方輸出';
+      banner.textContent = allOk ? '全部通過（21 / 21 項日常瀏覽、內嵌挑戰元件與防護實測零異常）' : '部分項目未通過，請檢查下方輸出';
       banner.className = 'banner ' + (allOk ? 'pass' : 'fail');
     }
 
