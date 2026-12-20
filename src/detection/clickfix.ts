@@ -75,18 +75,39 @@ const HIGH_RISK_INTERPRETERS: Array<{ name: string; regex: RegExp; weight: numbe
     name: 'macos-gatekeeper-bypass',
     regex: /\b(xattr\s+-(c|cr|rd|d)\s+(com\.apple\.quarantine\s+)?|spctl\s+--master-disable\b)/i,
     weight: 85
+  },
+  {
+    name: 'unix-subshell-exec',
+    regex: /\b((?:ba|z|da|k)?sh\s+-[a-z]*c|eval)\s+['"]?\$\(\s*(?:curl|wget)\b[^\n]{0,200}\)/i,
+    weight: 70
+  },
+  {
+    name: 'filefix-unc-remote-exec',
+    regex: /(?:^|[\s'"])\\\\[a-z0-9.-]+(?:@ssl)?(?:@\d+)?\\[^\n]{2,140}(?:\.(?:exe|bat|cmd|ps1|vbs|hta|msi|lnk|scr)\b|davwwwroot)/i,
+    weight: 80
+  },
+  {
+    name: 'finger-or-netuse-lolbin',
+    regex: /\b(?:finger(\.exe)?\s+[^\s@]+@[^\s|]+[^\n]{0,40}\|\s*(?:cmd|powershell|pwsh)|net(\.exe)?\s+use\s+\\\\[^\s]+[^\n]{0,120}(?:&&|;|\b(?:cmd|powershell|mshta|start)\b))/i,
+    weight: 85
   }
 ];
 
 const SAFE_DEV_CLI_PREFIX =
   /^\s*(npm|pnpm|yarn|npx|bun|bunx|deno|git|gh|docker|kubectl|helm|terraform|pip|pip3|uv|conda|poetry|cargo|go|dotnet|composer|mvn|gradle|gcloud|aws|az|wrangler|vercel|supabase|brew|winget|choco|scoop|apt|sudo\s+apt|dnf|yum|pacman)\s+/i;
-const TRAILING_DECEPTIVE_COMMENT = /(#|REM\s+|::)\s*(i am not a robot|verify|human|fix|update|驗證|我不是機器人|確認)/i;
+const SHELL_CHAIN_OR_SUBSHELL_REGEX = /(?:&&|\|\||[;&\r\n]|`|\$\()/;
+const INVISIBLE_OBFUSCATION_CHARS_REGEX = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
+const CMD_CARET_OBFUSCATION_REGEX = /(?:\b[a-z]\^[a-z]|\^[a-z]\^)/i;
+const TRAILING_DECEPTIVE_COMMENT =
+  /(#|REM\s+|::)\s*(i am not a robot|verify|human|fix|update|c:\\users\\|documents\\|驗證|我不是機器人|確認)/i;
 const HIDDEN_WHITESPACE_PADDING = /\s{24,}/;
 const HAS_URL = /https?:\/\/[^\s'"]+/i;
 const STEALTH_POWERSHELL_FLAGS =
   /\s-(w|windowstyle)\s+(hidden|h|1)\b|\s-(e|en|enc|encodedcommand)\b|\bfrombase64string\b/i;
 const STEALTH_ONLY_INDICATORS = new Set([
   'powershell-backtick-obfuscation',
+  'cmd-caret-obfuscation',
+  'invisible-char-obfuscation',
   'mshta-remote',
   'certutil-download',
   'bitsadmin-download',
@@ -94,6 +115,8 @@ const STEALTH_ONLY_INDICATORS = new Set([
   'msiexec-remote',
   'conhost-wt-lolbin',
   'macos-gatekeeper-bypass',
+  'filefix-unc-remote-exec',
+  'finger-or-netuse-lolbin',
   'whitespace-padding',
   'deceptive-trailing-comment'
 ]);
@@ -115,16 +138,32 @@ export function analyzeClipboardPayload(
     return { suspicious: false, shouldBlock: false, score: 0, reasons: [], matchedIndicators: [] };
   }
 
-  if (SAFE_DEV_CLI_PREFIX.test(trimmed) && !HIDDEN_WHITESPACE_PADDING.test(safeInput) && !/\|\s*(ba|z)?sh\b/i.test(trimmed)) {
+  // Only exempt benign developer CLI commands when there is ZERO shell chaining (`&&`, `;`, `|`, `$(`, backticks)
+  // and ZERO whitespace padding so attackers cannot smuggle `npm test && powershell -w hidden ...`!
+  if (
+    SAFE_DEV_CLI_PREFIX.test(trimmed) &&
+    !HIDDEN_WHITESPACE_PADDING.test(safeInput) &&
+    !SHELL_CHAIN_OR_SUBSHELL_REGEX.test(trimmed) &&
+    !/\|\s*(ba|z|da|k)?sh\b/i.test(trimmed)
+  ) {
     return { suspicious: false, shouldBlock: false, score: 0, reasons: [], matchedIndicators: [] };
   }
+
+  // Deobfuscate invisible zero-width/soft-hyphen insertions and Windows `cmd.exe` caret escapes (`p^o^w^e^r^s^h^e^l^l`)
+  const hasInvisibleChars = INVISIBLE_OBFUSCATION_CHARS_REGEX.test(trimmed);
+  INVISIBLE_OBFUSCATION_CHARS_REGEX.lastIndex = 0;
+  const withoutInvisible = hasInvisibleChars ? trimmed.replace(INVISIBLE_OBFUSCATION_CHARS_REGEX, '') : trimmed;
+  const hasCmdCaretObfuscation = CMD_CARET_OBFUSCATION_REGEX.test(withoutInvisible);
+  const deobfuscated = hasCmdCaretObfuscation
+    ? withoutInvisible.replace(/([a-z0-9])\^+(?=[a-z0-9])/gi, '$1')
+    : withoutInvisible;
 
   let score = 0;
   const reasons: string[] = [];
   const matchedIndicators: string[] = [];
 
   for (const rule of HIGH_RISK_INTERPRETERS) {
-    if (rule.regex.test(trimmed)) {
+    if (rule.regex.test(trimmed) || (deobfuscated !== trimmed && rule.regex.test(deobfuscated))) {
       score = Math.max(score, rule.weight);
       matchedIndicators.push(rule.name);
     }
@@ -132,6 +171,15 @@ export function analyzeClipboardPayload(
 
   if (score === 0) {
     return { suspicious: false, shouldBlock: false, score: 0, reasons: [], matchedIndicators: [] };
+  }
+
+  if (hasCmdCaretObfuscation) {
+    score += 20;
+    matchedIndicators.push('cmd-caret-obfuscation');
+  }
+  if (hasInvisibleChars) {
+    score += 20;
+    matchedIndicators.push('invisible-char-obfuscation');
   }
 
   reasons.push(
@@ -160,7 +208,7 @@ export function analyzeClipboardPayload(
     reasons.push(pick(locale, '指令尾端夾帶偽裝驗證註解', 'Command appends a deceptive verification comment'));
   }
 
-  if (HAS_URL.test(trimmed)) {
+  if (HAS_URL.test(deobfuscated)) {
     score += 10;
     matchedIndicators.push('embedded-url');
   }
@@ -179,7 +227,8 @@ export function analyzeClipboardPayload(
 
   const hasStealthIndicator =
     matchedIndicators.some((ind) => STEALTH_ONLY_INDICATORS.has(ind)) ||
-    STEALTH_POWERSHELL_FLAGS.test(safeInput);
+    STEALTH_POWERSHELL_FLAGS.test(safeInput) ||
+    STEALTH_POWERSHELL_FLAGS.test(deobfuscated);
 
   // Legitimate developer docs compatibility (GitHub / MDN / brew.sh / rustup.rs "Copy Code" buttons):
   // If the exact command is visibly rendered inside a clean `<pre>`/`<code>` block (or highlighted by the user),

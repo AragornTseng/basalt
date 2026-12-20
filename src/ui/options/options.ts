@@ -93,7 +93,7 @@ function renderStaticChrome(): void {
   btnImportJson.textContent = copy.btnImport;
   btnResetDefaults.textContent = copy.btnReset;
 
-  const ver = chrome.runtime.getManifest?.()?.version || '2.0.3';
+  const ver = chrome.runtime.getManifest?.()?.version || '2.1.0';
   footerVersion.textContent = `Basalt v${ver} · ${copy.shortcutHint}`;
   footerArch.textContent = copy.footerArch;
 
@@ -380,7 +380,7 @@ btnRunSelfCheck.addEventListener('click', () => {
 btnExportJson.addEventListener('click', () => {
   const payload = {
     product: 'Basalt',
-    version: chrome.runtime.getManifest?.()?.version || '1.8.1',
+    version: chrome.runtime.getManifest?.()?.version || '2.1.0',
     exportedAt: new Date().toISOString(),
     settings: {
       enabled: settings.enabled,

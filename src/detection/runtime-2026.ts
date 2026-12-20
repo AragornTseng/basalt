@@ -237,7 +237,7 @@ export function sanitizeCopySmuggling(text: string): CopySanitizeResult {
 // ============================================================================
 
 const DANGEROUS_URI_SCHEME_REGEX =
-  /^\s*(search-ms|search|ms-msdt|ms-officecmd|ms-appinstaller|ms-cxh):/i;
+  /^\s*(search-ms|search|ms-msdt|ms-officecmd|ms-appinstaller|ms-cxh|ms-its|its|mhtml):/i;
 
 export function detectDangerousProtocol(url: string): string | null {
   const m = (url || '').match(DANGEROUS_URI_SCHEME_REGEX);
@@ -272,15 +272,19 @@ export function isHiddenAutofillTrap(geo: HiddenInputGeometry): boolean {
 // ============================================================================
 
 const DIRECT_SAVE_DANGEROUS_EXT = new Set([
-  'exe', 'msi', 'msp', 'bat', 'cmd', 'ps1', 'psm1', 'vbs', 'vbe', 'jse',
+  'exe', 'msi', 'msp', 'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'vba', 'jse',
   'wsf', 'wsh', 'hta', 'lnk', 'scr', 'pif', 'com', 'cpl', 'reg', 'jar', 'apk',
-  'dmg', 'pkg', 'command', 'appimage', 'iso', 'img', 'vhd', 'vhdx',
-  'library-ms', 'searchconnector-ms', 'scf', 'url', 'settingcontent-ms', 'diagcab', 'inf', 'msc',
+  'dmg', 'pkg', 'command', 'appimage', 'iso', 'img', 'vhd', 'vhdx', 'vhds',
+  'library-ms', 'search-ms', 'searchconnector-ms', 'scf', 'url', 'settingcontent-ms', 'diagcab', 'inf', 'msc',
+  'rdp', 'appref-ms', 'sct', 'wsc', 'iqy', 'slk',
   'xll', 'xlam', 'docm', 'xlsm', 'pptm', 'dotm', 'chm', 'one',
   'mobileconfig', 'terminal', 'webloc', 'inetloc', 'crx',
   'appx', 'msix', 'appxbundle', 'msixbundle', 'application', 'xbap', 'gadget',
   'pyw', 'scpt', 'applescript', 'workflow'
 ]);
+
+const SAVE_PICKER_BIDI_REGEX = /[\u202A-\u202E\u2066-\u2069]/;
+const SAVE_PICKER_INVISIBLE_REGEX = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
 
 export interface SavePickerCheckResult {
   shouldBlock: boolean;
@@ -300,7 +304,7 @@ export function analyzeSaveFilePickerRequest(
     const opt = options as Record<string, unknown>;
     if (typeof opt.suggestedName === 'string') {
       suggestedName = opt.suggestedName.trim();
-      if (suggestedName.includes('\u202E')) {
+      if (SAVE_PICKER_BIDI_REGEX.test(suggestedName)) {
         return {
           shouldBlock: true,
           reason: pick(
@@ -311,7 +315,8 @@ export function analyzeSaveFilePickerRequest(
           detail: 'Blocked showSaveFilePicker with RTLO U+202E in suggestedName'
         };
       }
-      const parts = suggestedName.toLowerCase().split('.').filter(Boolean);
+      const cleanedName = suggestedName.replace(SAVE_PICKER_INVISIBLE_REGEX, '').replace(/[\s.]+$/g, '');
+      const parts = cleanedName.toLowerCase().split('.').map((p) => p.trim()).filter(Boolean);
       if (parts.length >= 2) {
         candidateExts.push(parts[parts.length - 1]);
       }

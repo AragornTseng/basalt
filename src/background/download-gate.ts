@@ -54,6 +54,8 @@ export function isFreshActiveDownloadItem(
 }
 
 const PENDING_PREFIX = 'dl_warn_';
+const MAX_PENDING_WARNINGS = 50;
+const PENDING_WARNING_TTL_MS = 24 * 60 * 60 * 1000;
 
 function pendingKey(downloadId: number): string {
   return `${PENDING_PREFIX}${downloadId}`;
@@ -64,8 +66,42 @@ export async function getPendingDownloadWarning(downloadId: number): Promise<Pen
   return (res[pendingKey(downloadId)] as PendingDownloadWarning | undefined) ?? null;
 }
 
+async function pruneStalePendingWarnings(): Promise<void> {
+  try {
+    const all = await chrome.storage.session.get(null);
+    const now = Date.now();
+    const entries: Array<{ key: string; createdAt: number }> = [];
+    for (const [key, val] of Object.entries(all)) {
+      if (!key.startsWith(PENDING_PREFIX) || !val || typeof val !== 'object') continue;
+      const createdAt = Number((val as PendingDownloadWarning).createdAt) || 0;
+      entries.push({ key, createdAt });
+    }
+    const keysToRemove: string[] = [];
+    const fresh: Array<{ key: string; createdAt: number }> = [];
+    for (const e of entries) {
+      if (now - e.createdAt > PENDING_WARNING_TTL_MS) {
+        keysToRemove.push(e.key);
+      } else {
+        fresh.push(e);
+      }
+    }
+    if (fresh.length > MAX_PENDING_WARNINGS) {
+      fresh.sort((a, b) => b.createdAt - a.createdAt);
+      for (let i = MAX_PENDING_WARNINGS; i < fresh.length; i++) {
+        keysToRemove.push(fresh[i].key);
+      }
+    }
+    if (keysToRemove.length > 0) {
+      await chrome.storage.session.remove(keysToRemove);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 export async function savePendingDownloadWarning(warning: PendingDownloadWarning): Promise<void> {
   await chrome.storage.session.set({ [pendingKey(warning.downloadId)]: warning });
+  void pruneStalePendingWarnings();
 }
 
 export interface DownloadGateHooks {
@@ -119,126 +155,138 @@ async function resolveOriginTab(referrer?: string): Promise<{
 
 export function registerDownloadGate(hooks: DownloadGateHooks): void {
   const inspectedIds = new Set<number>();
+  const inFlightIds = new Set<number>();
 
   async function inspectDownload(item: chrome.downloads.DownloadItem, resolvedFilename?: string): Promise<void> {
-    if (inspectedIds.has(item.id)) return;
+    if (inspectedIds.has(item.id) || inFlightIds.has(item.id)) return;
     if (!isFreshActiveDownloadItem(item)) return;
 
-    const settings = await hooks.getSettings();
-    if (!isProtectionActive(settings) || !settings.modules.downloadGate) return;
-
-    const downloadUrl = item.finalUrl || item.url || '';
-    const blobEmbeddedOrigin = /^blob:https?:\/\//i.test(downloadUrl) ? downloadUrl.slice(5) : '';
-    const { tabId, pageUrl, authoritativeReferrer } = await resolveOriginTab(item.referrer || blobEmbeddedOrigin);
-    if (tabId !== null && authoritativeReferrer && (await isTabAllowedOnce(tabId))) {
-      return;
-    }
-
-    const effectivePageUrl = pageUrl || item.referrer || blobEmbeddedOrigin || '';
-    const pageDomain = getRegistrableDomain(effectivePageUrl);
-    const downloadDomain = getRegistrableDomain(downloadUrl);
-
-    // Security hardening: only grant pageDomain allowlist bypass when referrer is authoritative
-    const downloadDomainTrusted = Boolean(downloadDomain && isDomainInList(downloadDomain, settings.allowlist));
-    const pageDomainTrusted = Boolean(
-      authoritativeReferrer && pageDomain && isDomainInList(pageDomain, settings.allowlist)
-    );
-    if (downloadDomainTrusted || pageDomainTrusted) {
-      return;
-    }
-
-    const tabState = tabId !== null ? await getTabRiskState(tabId, pageDomain) : null;
-    const recentBlobTrigger = Boolean(
-      tabState?.recentBlobDownloadAt && Date.now() - tabState.recentBlobDownloadAt < 15_000
-    );
-
-    const locale = resolveLocale(settings.language);
-    const filename = resolvedFilename || item.filename || downloadUrl.split('/').pop()?.split('?')[0] || 'unknown';
-    const evalRes = evaluateDownloadRisk(
-      {
-        filename,
-        downloadUrl,
-        pageUrl: effectivePageUrl,
-        mime: item.mime,
-        tabRiskScore: computePriorBehavioralRiskScore(tabState),
-        isBlobOrData: downloadUrl.startsWith('blob:') || downloadUrl.startsWith('data:'),
-        recentBlobTrigger
-      },
-      locale
-    );
-
-    if (!evalRes.shouldPause) return;
-
-    inspectedIds.add(item.id);
-    if (inspectedIds.size > 300) {
-      inspectedIds.clear();
-    }
-
+    inFlightIds.add(item.id);
     try {
-      await chrome.downloads.pause(item.id);
-    } catch {
-      // Tiny local file may have already completed; cancelPausedDownload will removeFile() from disk if user cancels!
-    }
+      const existingWarning = await getPendingDownloadWarning(item.id);
+      if (existingWarning) {
+        inspectedIds.add(item.id);
+        return;
+      }
 
-    const redactedDownloadUrl = redactSensitiveText(downloadUrl, 240);
-    const redactedPageUrl = redactSensitiveText(effectivePageUrl, 240);
+      const settings = await hooks.getSettings();
+      if (!isProtectionActive(settings) || !settings.modules.downloadGate) return;
 
-    const warning: PendingDownloadWarning = {
-      downloadId: item.id,
-      filename: redactSensitiveText(filename, 140),
-      downloadUrl: redactedDownloadUrl,
-      pageUrl: redactedPageUrl,
-      pageDomain: pageDomain || 'unknown',
-      downloadDomain: downloadDomain || (downloadUrl.startsWith('blob:') ? 'blob-url' : 'unknown'),
-      riskScore: evalRes.score,
-      reasons: evalRes.reasons,
-      technicalDetails: evalRes.technicalDetails,
-      createdAt: Date.now(),
-      status: 'paused'
-    };
+      const downloadUrl = item.finalUrl || item.url || '';
+      const blobEmbeddedOrigin = /^blob:https?:\/\//i.test(downloadUrl) ? downloadUrl.slice(5) : '';
+      const { tabId, pageUrl, authoritativeReferrer } = await resolveOriginTab(item.referrer || blobEmbeddedOrigin);
+      if (tabId !== null && authoritativeReferrer && (await isTabAllowedOnce(tabId))) {
+        return;
+      }
 
-    await savePendingDownloadWarning(warning);
+      const effectivePageUrl = pageUrl || item.referrer || blobEmbeddedOrigin || '';
+      const pageDomain = getRegistrableDomain(effectivePageUrl);
+      const downloadDomain = getRegistrableDomain(downloadUrl);
 
-    const pauseTitle = pick(
-      locale,
-      `已暫停高風險檔案下載：${warning.filename}`,
-      `Paused high-risk download: ${warning.filename}`
-    );
+      // Security hardening: only grant pageDomain allowlist bypass when referrer is authoritative
+      const downloadDomainTrusted = Boolean(downloadDomain && isDomainInList(downloadDomain, settings.allowlist));
+      const pageDomainTrusted = Boolean(
+        authoritativeReferrer && pageDomain && isDomainInList(pageDomain, settings.allowlist)
+      );
+      if (downloadDomainTrusted || pageDomainTrusted) {
+        return;
+      }
 
-    if (tabId !== null) {
-      await recordTabSignal(tabId, pageDomain, {
-        type: 'RISKY_DOWNLOAD',
-        score: evalRes.score,
-        severity: 'high',
-        title: pauseTitle,
-        summary:
-          evalRes.reasons[0] ||
-          pick(
-            locale,
-            '偵測到高風險檔案下載，請確認來源安全後再決定是否保留。',
-            'High-risk file download detected. Verify the source before keeping it.'
-          ),
-        technicalDetail: evalRes.technicalDetails.join(' | '),
-        timestamp: Date.now(),
-        actionTaken: 'paused'
-      });
-    }
+      const tabState = tabId !== null ? await getTabRiskState(tabId, pageDomain) : null;
+      const recentBlobTrigger = Boolean(
+        tabState?.recentBlobDownloadAt && Date.now() - tabState.recentBlobDownloadAt < 15_000
+      );
 
-    // Privacy protection: NEVER persist download domain or filename logs to disk when browsing in Incognito mode!
-    if (!item.incognito) {
-      await hooks.appendLogAndStats({
-        domain: pageDomain || downloadDomain || 'unknown',
-        title: pauseTitle,
-        summary: evalRes.reasons.join(locale === 'en' ? '; ' : '；'),
-        technicalDetail: evalRes.technicalDetails.join(' | ')
-      });
-    }
+      const locale = resolveLocale(settings.language);
+      const filename = resolvedFilename || item.filename || downloadUrl.split('/').pop()?.split('?')[0] || 'unknown';
+      const evalRes = evaluateDownloadRisk(
+        {
+          filename,
+          downloadUrl,
+          pageUrl: effectivePageUrl,
+          mime: item.mime,
+          tabRiskScore: computePriorBehavioralRiskScore(tabState),
+          isBlobOrData: downloadUrl.startsWith('blob:') || downloadUrl.startsWith('data:'),
+          recentBlobTrigger
+        },
+        locale
+      );
 
-    const warnUrl = chrome.runtime.getURL(`ui/warning/warning.html?downloadId=${item.id}`);
-    try {
-      await chrome.tabs.create({ url: warnUrl, active: true });
-    } catch {
-      // Ignore
+      if (!evalRes.shouldPause) return;
+
+      inspectedIds.add(item.id);
+      if (inspectedIds.size > 300) {
+        inspectedIds.clear();
+      }
+
+      try {
+        await chrome.downloads.pause(item.id);
+      } catch {
+        // Tiny local file may have already completed; cancelPausedDownload will removeFile() from disk if user cancels!
+      }
+
+      const redactedDownloadUrl = redactSensitiveText(downloadUrl, 240);
+      const redactedPageUrl = redactSensitiveText(effectivePageUrl, 240);
+
+      const warning: PendingDownloadWarning = {
+        downloadId: item.id,
+        filename: redactSensitiveText(filename, 140),
+        downloadUrl: redactedDownloadUrl,
+        pageUrl: redactedPageUrl,
+        pageDomain: pageDomain || 'unknown',
+        downloadDomain: downloadDomain || (downloadUrl.startsWith('blob:') ? 'blob-url' : 'unknown'),
+        riskScore: evalRes.score,
+        reasons: evalRes.reasons,
+        technicalDetails: evalRes.technicalDetails,
+        createdAt: Date.now(),
+        status: 'paused'
+      };
+
+      await savePendingDownloadWarning(warning);
+
+      const pauseTitle = pick(
+        locale,
+        `已暫停高風險檔案下載：${warning.filename}`,
+        `Paused high-risk download: ${warning.filename}`
+      );
+
+      if (tabId !== null) {
+        await recordTabSignal(tabId, pageDomain, {
+          type: 'RISKY_DOWNLOAD',
+          score: evalRes.score,
+          severity: 'high',
+          title: pauseTitle,
+          summary:
+            evalRes.reasons[0] ||
+            pick(
+              locale,
+              '偵測到高風險檔案下載，請確認來源安全後再決定是否保留。',
+              'High-risk file download detected. Verify the source before keeping it.'
+            ),
+          technicalDetail: evalRes.technicalDetails.join(' | '),
+          timestamp: Date.now(),
+          actionTaken: 'paused'
+        });
+      }
+
+      // Privacy protection: NEVER persist download domain or filename logs to disk when browsing in Incognito mode!
+      if (!item.incognito) {
+        await hooks.appendLogAndStats({
+          domain: pageDomain || downloadDomain || 'unknown',
+          title: pauseTitle,
+          summary: evalRes.reasons.join(locale === 'en' ? '; ' : '；'),
+          technicalDetail: evalRes.technicalDetails.join(' | ')
+        });
+      }
+
+      const warnUrl = chrome.runtime.getURL(`ui/warning/warning.html?downloadId=${item.id}`);
+      try {
+        await chrome.tabs.create({ url: warnUrl, active: true });
+      } catch {
+        // Ignore
+      }
+    } finally {
+      inFlightIds.delete(item.id);
     }
   }
 

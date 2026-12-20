@@ -22,8 +22,31 @@ if (manifest.manifest_version !== 3) {
 if (!manifest.minimum_chrome_version) {
   throw new Error('CWS validation failed: manifest.minimum_chrome_version must be specified.');
 }
-if (!manifest.content_security_policy?.extension_pages?.includes("connect-src 'none'")) {
-  throw new Error("CWS security check failed: manifest CSP must enforce connect-src 'none'.");
+const csp = manifest.content_security_policy?.extension_pages || '';
+for (const requiredDirective of [
+  "default-src 'none'",
+  "script-src 'self'",
+  "connect-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'"
+]) {
+  if (!csp.includes(requiredDirective)) {
+    throw new Error(`Security gate failed: manifest CSP missing required directive "${requiredDirective}".`);
+  }
+}
+
+// Least-privilege permission gate: prevent accidental scope creep into sensitive browser APIs
+const ALLOWED_PERMISSIONS = new Set(['downloads', 'storage']);
+for (const perm of manifest.permissions || []) {
+  if (!ALLOWED_PERMISSIONS.has(perm)) {
+    throw new Error(`Security gate failed: unexpected manifest permission "${perm}".`);
+  }
+}
+for (const cs of manifest.content_scripts || []) {
+  if (cs.match_about_blank || cs.match_origin_as_fallback) {
+    throw new Error('Security gate failed: content_scripts must not enable match_about_blank or match_origin_as_fallback.');
+  }
 }
 
 const requiredPaths = [
@@ -87,6 +110,16 @@ function collectFiles(dir, prefix = '') {
 
 const files = collectFiles(distDir);
 
+// Static code-hygiene gate on production JS bundles: forbid dynamic code execution sinks
+for (const file of files) {
+  if (file.rel.endsWith('.js')) {
+    const src = fs.readFileSync(file.full, 'utf8');
+    if (/\b(?:eval\s*\(|new\s+Function\s*\()/.test(src)) {
+      throw new Error(`Security gate failed: forbidden dynamic code sink found in dist/${file.rel}`);
+    }
+  }
+}
+
 // 2. Pure Node.js Standard PKZIP (Deflate + CRC32) Builder — zero external binary dependencies
 const CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -105,9 +138,18 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function dosDateTime(date = new Date()) {
-  const dosTime = ((date.getHours() & 0x1f) << 11) | ((date.getMinutes() & 0x3f) << 5) | ((date.getSeconds() >> 1) & 0x1f);
-  const dosDate = (((Math.max(1980, date.getFullYear()) - 1980) & 0x7f) << 9) | (((date.getMonth() + 1) & 0x0f) << 5) | (date.getDate() & 0x1f);
+function dosDateTime(date) {
+  const d =
+    date ||
+    (process.env.SOURCE_DATE_EPOCH
+      ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000)
+      : new Date('2026-01-01T00:00:00Z'));
+  const dosTime =
+    ((d.getUTCHours() & 0x1f) << 11) | ((d.getUTCMinutes() & 0x3f) << 5) | ((d.getUTCSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, d.getUTCFullYear()) - 1980) & 0x7f) << 9) |
+    (((d.getUTCMonth() + 1) & 0x0f) << 5) |
+    (d.getUTCDate() & 0x1f);
   return { dosTime, dosDate };
 }
 

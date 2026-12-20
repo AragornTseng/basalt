@@ -1,5 +1,6 @@
 import { getWarningCopy, resolveLocale } from '../../shared/i18n';
-import type { BlueGateSettings, PendingDownloadWarning, ResolvedLocale } from '../../shared/types';
+import { escapeBidiControlsForDisplay } from '../../shared/sanitize';
+import type { BasaltSettings, PendingDownloadWarning, ResolvedLocale } from '../../shared/types';
 
 const params = new URLSearchParams(location.search);
 const downloadId = Number(params.get('downloadId'));
@@ -65,7 +66,7 @@ function render(): void {
   }
 
   if (loadedWarning) {
-    fileNameEl.textContent = loadedWarning.filename;
+    fileNameEl.textContent = escapeBidiControlsForDisplay(loadedWarning.filename);
     const ext = extractExtBadge(loadedWarning.filename);
     if (ext) {
       fileExtPill.textContent = ext;
@@ -99,10 +100,18 @@ function render(): void {
   }
 
   if (warningState === 'cancelled') {
+    btnCancel.disabled = true;
+    btnResumeStep1.disabled = true;
+    btnResumeFinal.disabled = true;
+    confirmBox.classList.remove('show');
     statusBanner.className = 'status-banner done';
     statusBanner.textContent = copy.bannerCancelled;
     closeTabRow.classList.add('show');
   } else if (warningState === 'resumed') {
+    btnCancel.disabled = true;
+    btnResumeStep1.disabled = true;
+    btnResumeFinal.disabled = true;
+    confirmBox.classList.remove('show');
     statusBanner.className = 'status-banner resumed';
     statusBanner.textContent = copy.bannerResumed;
     closeTabRow.classList.add('show');
@@ -112,7 +121,7 @@ function render(): void {
 async function init(): Promise<void> {
   const settingsRes = (await chrome.runtime.sendMessage({ type: 'BG_GET_SETTINGS' })) as {
     ok: boolean;
-    settings?: BlueGateSettings;
+    settings?: BasaltSettings;
   };
   if (settingsRes?.ok && settingsRes.settings) {
     activeLocale = resolveLocale(settingsRes.settings.language);
@@ -131,7 +140,15 @@ async function init(): Promise<void> {
   })) as { ok: boolean; warning: PendingDownloadWarning | null };
 
   loadedWarning = res?.warning || null;
-  warningState = loadedWarning ? 'ready' : 'already_handled';
+  if (!loadedWarning) {
+    warningState = 'already_handled';
+  } else if (loadedWarning.status === 'cancelled') {
+    warningState = 'cancelled';
+  } else if (loadedWarning.status === 'resumed') {
+    warningState = 'resumed';
+  } else {
+    warningState = 'ready';
+  }
   render();
 }
 

@@ -217,30 +217,45 @@ async function getDailyStats(): Promise<DailyStats> {
   return { date: today, blockedThreats: 0, pausedDownloads: 0, warningsShown: 0 };
 }
 
+// Serialize read-modify-write updates to `chrome.storage.session` so concurrent burst interceptions never drop entries
+let sessionWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueSessionWrite(task: () => Promise<void>): Promise<void> {
+  const next = sessionWriteChain.then(task, task);
+  sessionWriteChain = next.catch(() => {
+    // Keep queue alive even if an individual storage call fails
+  });
+  return next;
+}
+
 async function incrementStats(action: RiskSignal['actionTaken']): Promise<void> {
-  const stats = await getDailyStats();
-  if (action === 'blocked') stats.blockedThreats++;
-  else if (action === 'paused') stats.pausedDownloads++;
-  else if (action === 'warned') stats.warningsShown++;
-  await chrome.storage.session.set({ [SESSION_STATS_KEY]: stats });
+  await enqueueSessionWrite(async () => {
+    const stats = await getDailyStats();
+    if (action === 'blocked') stats.blockedThreats++;
+    else if (action === 'paused') stats.pausedDownloads++;
+    else if (action === 'warned') stats.warningsShown++;
+    await chrome.storage.session.set({ [SESSION_STATS_KEY]: stats });
+  });
 }
 
 async function appendEventLog(entry: Omit<SecurityEventLogEntry, 'id'>): Promise<void> {
-  const res = await chrome.storage.session.get([SESSION_LOGS_KEY]);
-  const logs = (res[SESSION_LOGS_KEY] as SecurityEventLogEntry[] | undefined) || [];
-  const full: SecurityEventLogEntry = {
-    ...entry,
-    domain: redactSensitiveText(entry.domain, 120),
-    title: redactSensitiveText(entry.title, 120),
-    summary: redactSensitiveText(entry.summary, 300),
-    technicalDetail: entry.technicalDetail ? redactSensitiveText(entry.technicalDetail, 280) : undefined,
-    id: `${entry.timestamp}-${Math.random().toString(36).slice(2, 8)}`
-  };
-  logs.unshift(full);
-  if (logs.length > MAX_EVENT_LOG_ENTRIES) {
-    logs.length = MAX_EVENT_LOG_ENTRIES;
-  }
-  await chrome.storage.session.set({ [SESSION_LOGS_KEY]: logs });
+  await enqueueSessionWrite(async () => {
+    const res = await chrome.storage.session.get([SESSION_LOGS_KEY]);
+    const logs = (res[SESSION_LOGS_KEY] as SecurityEventLogEntry[] | undefined) || [];
+    const full: SecurityEventLogEntry = {
+      ...entry,
+      domain: redactSensitiveText(entry.domain, 120),
+      title: redactSensitiveText(entry.title, 120),
+      summary: redactSensitiveText(entry.summary, 300),
+      technicalDetail: entry.technicalDetail ? redactSensitiveText(entry.technicalDetail, 280) : undefined,
+      id: `${entry.timestamp}-${Math.random().toString(36).slice(2, 8)}`
+    };
+    logs.unshift(full);
+    if (logs.length > MAX_EVENT_LOG_ENTRIES) {
+      logs.length = MAX_EVENT_LOG_ENTRIES;
+    }
+    await chrome.storage.session.set({ [SESSION_LOGS_KEY]: logs });
+  });
 }
 
 // Purge any legacy disk keys from earlier versions so zero domain logs ever remain on disk
@@ -333,6 +348,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const tabId = sender.tab?.id;
           const tabAllowedOnce = tabId !== undefined ? await isTabAllowedOnce(tabId) : false;
           sendResponse({ ok: true, tabAllowedOnce });
+          return;
+        }
+
+        case 'BG_AUTO_RESUME_CHECK': {
+          // MV3 Service Worker survival sync: clear expired temporary pause & refresh toolbar badges without extra permissions
+          const settings = await getSettings();
+          if (isProtectionActive(settings)) {
+            await refreshAllOpenTabBadges(settings);
+          }
+          sendResponse({ ok: true, active: isProtectionActive(settings) });
           return;
         }
 
@@ -565,7 +590,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
 
         case 'BG_CLEAR_LOGS': {
-          await chrome.storage.session.set({ [SESSION_LOGS_KEY]: [] });
+          await enqueueSessionWrite(async () => {
+            await chrome.storage.session.set({ [SESSION_LOGS_KEY]: [] });
+          });
           sendResponse({ ok: true });
           return;
         }

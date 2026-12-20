@@ -27,12 +27,13 @@ const STANDARD_INSTALLER_EXTENSIONS = new Set([
   'exe', 'msi', 'dmg', 'pkg', 'iso', 'img', 'apk', 'appimage', 'deb', 'rpm', 'py', 'sh'
 ]);
 
-// OS-level executable, script, shortcut, disk-image, AppX/MSIX, ClickOnce, and LoTL / MDM / Office DLL formats
+// OS-level executable, script, shortcut, disk-image, AppX/MSIX, ClickOnce, RDP, and LoTL / MDM / Office DLL formats
 const EXECUTABLE_AND_SCRIPT_EXTENSIONS = new Set([
-  'exe', 'msi', 'msp', 'bat', 'cmd', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse',
+  'exe', 'msi', 'msp', 'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'vba', 'js', 'jse',
   'wsf', 'wsh', 'hta', 'lnk', 'scr', 'pif', 'com', 'cpl', 'reg', 'iso', 'img',
-  'vhd', 'vhdx', 'dmg', 'pkg', 'apk', 'appimage', 'deb', 'rpm', 'sh', 'command', 'jar',
-  'library-ms', 'searchconnector-ms', 'scf', 'url', 'settingcontent-ms', 'diagcab', 'inf', 'msc',
+  'vhd', 'vhdx', 'vhds', 'dmg', 'pkg', 'apk', 'appimage', 'deb', 'rpm', 'sh', 'command', 'jar',
+  'library-ms', 'search-ms', 'searchconnector-ms', 'scf', 'url', 'settingcontent-ms', 'diagcab', 'inf', 'msc',
+  'rdp', 'appref-ms', 'sct', 'wsc', 'iqy', 'slk',
   'xll', 'xlam', 'docm', 'xlsm', 'pptm', 'dotm', 'chm', 'one',
   'mobileconfig', 'terminal', 'webloc', 'inetloc', 'crx',
   'appx', 'msix', 'appxbundle', 'msixbundle', 'application', 'xbap', 'gadget',
@@ -51,7 +52,8 @@ const DOCUMENT_AND_MEDIA_EXTENSIONS = new Set([
   'png', 'gif', 'webp', 'mp4', 'mkv', 'avi', 'mov', 'mp3', 'wmv', 'flv', 'zip'
 ]);
 
-const RTLO_CHAR = '\u202E';
+const BIDI_SPOOF_REGEX = /[\u202A-\u202E\u2066-\u2069]/;
+const INVISIBLE_FILENAME_CHARS_REGEX = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
 
 function getBasename(filepath: string): string {
   const normalized = (filepath || '').replace(/\\/g, '/');
@@ -60,7 +62,16 @@ function getBasename(filepath: string): string {
 }
 
 function getExtensions(basename: string): string[] {
-  const parts = basename.toLowerCase().split('.').filter(Boolean);
+  // Strip invisible control/zero-width chars and trailing spaces/dots that attackers append to evade extension checks
+  const cleaned = basename
+    .replace(INVISIBLE_FILENAME_CHARS_REGEX, '')
+    .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[\s.]+$/g, '');
+  const parts = cleaned
+    .toLowerCase()
+    .split('.')
+    .map((p) => p.trim())
+    .filter(Boolean);
   if (parts.length <= 1) return [];
   return parts.slice(1);
 }
@@ -88,8 +99,8 @@ export function evaluateDownloadRisk(
   const reasons: string[] = [];
   const technicalDetails: string[] = [];
 
-  // 1. Structural filename spoofing: Unicode RTLO character reversal
-  if (basename.includes(RTLO_CHAR)) {
+  // 1. Structural filename spoofing: Unicode Bidirectional (RTLO/LRO/RLI) character reversal
+  if (BIDI_SPOOF_REGEX.test(basename)) {
     score += 90;
     reasons.push(
       pick(
@@ -99,7 +110,21 @@ export function evaluateDownloadRisk(
       )
     );
     technicalDetails.push('Unicode U+202E RTLO filename spoofing');
+  } else if (INVISIBLE_FILENAME_CHARS_REGEX.test(basename)) {
+    INVISIBLE_FILENAME_CHARS_REGEX.lastIndex = 0;
+    if (EXECUTABLE_AND_SCRIPT_EXTENSIONS.has(lastExt)) {
+      score += 45;
+      reasons.push(
+        pick(
+          locale,
+          '可執行檔名中夾藏不可見的零寬字元，疑似用來規避副檔名檢查',
+          'Executable filename embeds invisible zero-width characters commonly used to evade extension inspection'
+        )
+      );
+      technicalDetails.push('Zero-width obfuscation in executable filename');
+    }
   }
+  INVISIBLE_FILENAME_CHARS_REGEX.lastIndex = 0;
 
   // 2. Structural filename spoofing & HTML/SVG Smuggling detection
   const isExecutable = EXECUTABLE_AND_SCRIPT_EXTENSIONS.has(lastExt);

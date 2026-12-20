@@ -32,6 +32,16 @@ import { ShadowWarningBanner } from './shadow-banner';
       INIT_ATTR,
       `${signalEventName}|${configEventName}|${authNonce}|${currentLocale}`
     );
+    // Defense-in-depth: guarantee the one-time handshake nonce is wiped from DOM even if page-guard did not mount
+    queueMicrotask(() => {
+      try {
+        if (document.documentElement?.hasAttribute(INIT_ATTR)) {
+          document.documentElement.removeAttribute(INIT_ATTR);
+        }
+      } catch {
+        // Ignore
+      }
+    });
   }
 
   let settings: BasaltSettings = DEFAULT_SETTINGS;
@@ -125,6 +135,13 @@ import { ShadowWarningBanner } from './shadow-banner';
       resumeTimer = window.setTimeout(() => {
         resumeTimer = null;
         syncConfigToMainWorld();
+        if (isTopFrame && isExtensionContextValid()) {
+          try {
+            chrome.runtime.sendMessage({ type: 'BG_AUTO_RESUME_CHECK' });
+          } catch {
+            // Ignore
+          }
+        }
       }, rem + 100);
     }
   }
